@@ -29,6 +29,8 @@ extern "C" {
     pub fn set_basemap(shown: bool);
     #[wasm_bindgen(js_name = zoomBy)]
     pub fn zoom_by(steps: f64);
+    #[wasm_bindgen(js_name = setRoute)]
+    fn set_route_json(line: Option<&str>, stops: &str);
     /// Boshlang'ich ko'rinish.
     pub fn home();
     /// Oldingi (-1) yoki keyingi (1) ko'rinish.
@@ -43,6 +45,8 @@ pub enum MapEvent {
     Move([f64; 2]),
     /// Markaz (uzunlik, kenglik) va masshtab.
     View([f64; 3]),
+    /// Bosilgan joy: uzunlik va kenglik. `Click` dan oldin keladi.
+    Press([f64; 2]),
     /// Bosilgan joydagi obyektlar (qatlam va obyekt raqami), eng tepadagisi birinchi.
     Click(Vec<(i64, i64)>),
     /// Yangi shakl chizib bo'lindi.
@@ -56,6 +60,7 @@ impl MapEvent {
         match kind {
             "move" => serde_json::from_str(payload).ok().map(Self::Move),
             "view" => serde_json::from_str(payload).ok().map(Self::View),
+            "press" => serde_json::from_str(payload).ok().map(Self::Press),
             "click" => serde_json::from_str(payload).ok().map(Self::Click),
             "drawn" => Some(Self::Drawn),
             "change" => Some(Self::Change),
@@ -121,6 +126,14 @@ pub fn set_layers<'a>(layers: impl Iterator<Item = &'a Layer>) {
 pub fn highlight(geometry: Option<&Value>) {
     let json = geometry.filter(|geometry| !geometry.is_null()).map(Value::to_string);
     highlight_json(json.as_deref());
+}
+
+/// Marshrut chizig'i va tartib raqamli nuqtalar; ikkalasi ham bo'lmasa, o'chiriladi.
+pub fn set_route(line: Option<&Value>, stops: &[[f64; 2]]) {
+    let line = line.map(Value::to_string);
+    if let Ok(stops) = serde_json::to_string(stops) {
+        set_route_json(line.as_deref(), &stops);
+    }
 }
 
 pub fn fit_bounds(bounds: [f64; 4]) {

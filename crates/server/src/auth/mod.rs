@@ -1,5 +1,6 @@
 //! Kirish, sessiya va ruxsatlar.
 
+mod basic;
 mod ldap;
 pub mod password;
 pub mod policy;
@@ -15,6 +16,7 @@ use axum::{
 };
 use yergis_core::{Credentials, PasswordChange, Profile};
 
+pub use basic::accept_basic;
 pub use session::{LIFETIME_SECONDS, Principal};
 
 use crate::{

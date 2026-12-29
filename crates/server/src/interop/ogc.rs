@@ -22,11 +22,13 @@ use crate::{
 
 const CRS84: &str = "http://www.opengis.net/def/crs/OGC/1.3/CRS84";
 const GEOJSON: &str = "application/geo+json";
+const OPENAPI: &str = "application/vnd.oai.openapi+json;version=3.0";
 const DEFAULT_LIMIT: i64 = 100;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/", get(landing))
+        .route("/api", get(api))
         .route("/conformance", get(conformance))
         .route("/collections", get(collections))
         .route("/collections/{name}", get(collection))
@@ -45,16 +47,53 @@ pub async fn landing(headers: HeaderMap) -> Json<Value> {
         "description": "PostGIS qatlamlari",
         "links": [
             link(format!("{base}/"), "self", "application/json"),
+            link(format!("{base}/api"), "service-desc", OPENAPI),
             link(format!("{base}/conformance"), "conformance", "application/json"),
             link(format!("{base}/collections"), "data", "application/json"),
         ],
     }))
 }
 
+/// OpenAPI tavsifi. QGIS usiz ulanmaydi va bir sahifaning eng katta hajmini shundan biladi.
+async fn api(headers: HeaderMap) -> impl IntoResponse {
+    let query = |name: &str, schema: Value| json!({ "name": name, "in": "query", "required": false, "schema": schema, "style": "form", "explode": false });
+    let path =
+        |name: &str| json!({ "name": name, "in": "path", "required": true, "schema": { "type": "string" } });
+    let get = |id: &str, summary: &str, parameters: Value| {
+        json!({ "get": {
+            "operationId": id,
+            "summary": summary,
+            "parameters": parameters,
+            "responses": { "200": { "description": "Natija" } },
+        }})
+    };
+    let limit = json!({ "type": "integer", "minimum": 1, "maximum": MAX_PAGE, "default": DEFAULT_LIMIT });
+    let bbox = json!({ "type": "array", "minItems": 4, "maxItems": 4, "items": { "type": "number" } });
+    let offset = json!({ "type": "integer", "minimum": 0, "default": 0 });
+    let body = json!({
+        "openapi": "3.0.3",
+        "info": { "title": "YerGIS", "version": env!("CARGO_PKG_VERSION") },
+        "servers": [{ "url": format!("{}/ogc", base_url(&headers)) }],
+        "paths": {
+            "/": get("landing", "Xizmat haqida", json!([])),
+            "/conformance": get("conformance", "Mos standartlar", json!([])),
+            "/collections": get("collections", "Qatlamlar", json!([])),
+            "/collections/{collectionId}": get("collection", "Bitta qatlam", json!([path("collectionId")])),
+            "/collections/{collectionId}/items": get("items", "Obyektlar", json!([
+                path("collectionId"), query("bbox", bbox), query("limit", limit), query("offset", offset),
+            ])),
+            "/collections/{collectionId}/items/{featureId}":
+                get("item", "Bitta obyekt", json!([path("collectionId"), path("featureId")])),
+        },
+    });
+    ([(header::CONTENT_TYPE, OPENAPI)], body.to_string())
+}
+
 async fn conformance() -> Json<Value> {
     Json(json!({ "conformsTo": [
         "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/core",
         "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/geojson",
+        "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/oas30",
     ]}))
 }
 

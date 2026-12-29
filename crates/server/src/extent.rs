@@ -74,7 +74,13 @@ impl SearchBox {
 /// Kesh xatoni kutayotgan hamma so'rovga `Arc` ichida beradi.
 pub fn shared_error(error: Arc<Error>) -> Error {
     let (status, message) = error.status_and_message();
-    if status == StatusCode::NOT_FOUND { Error::NotFound } else { Error::Internal(message) }
+    match status {
+        StatusCode::NOT_FOUND => Error::NotFound,
+        StatusCode::BAD_REQUEST => Error::BadRequest(message),
+        StatusCode::UNAUTHORIZED => Error::InvalidCredentials,
+        StatusCode::TOO_MANY_REQUESTS => Error::TooManyAttempts,
+        _ => Error::Internal(message),
+    }
 }
 
 /// Qamrovga bir metr zaxira qo'shiladi: o'girishdagi yaxlitlash chetdagi obyektni yo'qotmasin.

@@ -7,6 +7,7 @@ use axum::{
     body::Body,
     http::{Method, Request, StatusCode, header},
 };
+use base64::{Engine, prelude::BASE64_STANDARD};
 use clap::Parser;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -447,6 +448,8 @@ async fn ogc_clients_can_page_through_items(pool: PgPool) {
     for path in ["/ogc", "/ogc/", "/ogc/conformance", "/ogc/collections/shaharlar"] {
         assert_eq!(server.get("", path).await.status, StatusCode::OK, "{path}");
     }
+    let api = server.get("", "/ogc/api").await.json();
+    assert_eq!(api["paths"]["/collections/{collectionId}/items"]["get"]["parameters"][2]["name"], "limit");
     let first = server.get("", "/ogc/collections/shaharlar/items?limit=1").await.json();
     let next = first["links"][1]["href"].as_str().unwrap().strip_prefix("http://gis.test").unwrap();
     let second = server.get("", next).await.json();
@@ -919,4 +922,79 @@ async fn rasters_are_reprojected(pool: PgPool) {
     assert!(tile.body.starts_with(&[0xFF, 0xD8]) || tile.body.starts_with(b"\x89PNG"));
     assert_eq!(server.get(&admin, "/tiles/orto/13/0/0").await.status, StatusCode::NO_CONTENT);
     assert_eq!(server.get("", "/tiles/orto/13/5671/3062").await.status, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = false)]
+async fn desktop_clients_sign_in_with_basic(pool: PgPool) {
+    let server = Server::start(pool).await;
+    let admin = server.admin().await;
+    server.cities(&admin).await;
+    let get = async |uri: &str, credentials: &str| {
+        let request = Request::get(uri).header(header::HOST, "gis.test");
+        let encoded = format!("Basic {}", BASE64_STANDARD.encode(credentials));
+        server.send(request.header(header::AUTHORIZATION, encoded).body(Body::empty()).unwrap()).await.status
+    };
+    let good = format!("admin:{ADMIN_PASSWORD}");
+    let paths = [
+        "/ogc/collections/shaharlar",
+        "/tiles/shaharlar/0/0/0",
+        "/arcgis/rest/services/shaharlar/FeatureServer",
+    ];
+    for path in paths {
+        assert_eq!(server.get("", path).await.json()["features"], Value::Null);
+        assert_eq!(get(path, &good).await, StatusCode::OK, "{path}");
+        assert_eq!(get(path, "admin:xato").await, StatusCode::UNAUTHORIZED, "{path}");
+    }
+    let logins = "SELECT count(*) FROM yergis.audit_log WHERE action = 'login'";
+    let count: i64 = sqlx::query_scalar(logins).fetch_one(&server.pool).await.unwrap();
+    assert_eq!(count, 2, "har so'rovda emas, bir marta kiriladi");
+
+    sqlx::query("DELETE FROM yergis.sessions").execute(&server.pool).await.unwrap();
+    assert_eq!(get(paths[0], &good).await, StatusCode::OK);
+    sqlx::query("UPDATE yergis.users SET active = false").execute(&server.pool).await.unwrap();
+    assert_eq!(get(paths[0], &good).await, StatusCode::UNAUTHORIZED);
+    // Boshqaruv API'si faqat sessiya bilan ishlaydi.
+    assert_eq!(get("/api/users", &good).await, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrations = false)]
+async fn routes_follow_the_road_layer(pool: PgPool) {
+    let server = Server::start(pool).await;
+    let admin = server.admin().await;
+    let road = |line: Value, speed: Value, oneway: &str| {
+        json!({ "type": "Feature", "properties": { "maxspeed": speed, "oneway": oneway },
+                "geometry": { "type": "LineString", "coordinates": line } })
+    };
+    let data = json!({ "type": "FeatureCollection", "features": [
+        road(json!([[69.0, 41.0], [69.01, 41.0], [69.02, 41.0]]), json!(60), "no"),
+        road(json!([[69.01, 41.0], [69.01, 41.01]]), json!(null), "yes"),
+    ]});
+    let reply = server.post(&admin, "/api/layers/import?title=yollar", data).await;
+    let id = reply.json()[0]["id"].clone();
+    let route = async |token: &str, stops: Value, speed: Value| {
+        let body =
+            json!({ "layer_id": id, "stops": stops, "speed_field": speed, "direction_field": "oneway" });
+        server.post(token, "/api/route", body).await
+    };
+    let there = json!([[69.0, 41.0001], [69.01, 41.01]]);
+    let reply = route(&admin, there.clone(), json!("maxspeed")).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
+    let found = reply.json();
+    assert_eq!(found["geometry"]["coordinates"], json!([[69.0, 41.0], [69.01, 41.0], [69.01, 41.01]]));
+    let sql = "SELECT ST_Length('LINESTRING(69 41, 69.01 41)'::geography), ST_Length('LINESTRING(69.01 41, 69.01 41.01)'::geography)";
+    let (east, north): (f64, f64) = sqlx::query_as(sql).fetch_one(&server.pool).await.unwrap();
+    assert!((found["meters"].as_f64().unwrap() - east - north).abs() < 1.0);
+    let seconds = east / (60.0 / 3.6) + north / (50.0 / 3.6);
+    assert!((found["seconds"].as_f64().unwrap() - seconds).abs() < 0.2);
+
+    let back = route(&admin, json!([[69.01, 41.01], [69.0, 41.0]]), Value::Null).await;
+    assert_eq!(back.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        route(&admin, json!([[60.0, 41.0], [69.0, 41.0]]), Value::Null).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(route(&admin, there.clone(), json!("yo'q")).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(route("", there.clone(), Value::Null).await.status, StatusCode::UNAUTHORIZED);
+    let viewer = server.user(&admin, "kuzatuvchi", 3).await;
+    assert_eq!(route(&viewer, there, Value::Null).await.status, StatusCode::NOT_FOUND);
 }

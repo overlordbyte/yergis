@@ -56,6 +56,7 @@ const fn hint(tool: Option<Tool>) -> &'static str {
         }
         Some(Tool::Split) => "Obyektni kesib o'tadigan chiziq chizing, oxirgi nuqtani yana bosib tugating",
         Some(Tool::Merge) => "Qo'shiladigan obyektni bosing",
+        Some(Tool::Route) => "Marshrut nuqtalarini tartib bilan bosing",
     }
 }
 

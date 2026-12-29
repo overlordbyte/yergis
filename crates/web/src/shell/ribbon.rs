@@ -26,7 +26,7 @@ pub fn Ribbon() -> impl IntoView {
             <div class="ribbon-tabs" role="tablist" aria-label="Lenta">
                 {tab(RibbonTab::Map, "Xarita")}
                 <Show when=move || app.can(Capability::EditFeatures)>{tab(RibbonTab::Edit, "Tahrirlash")}</Show>
-                <Show when=move || app.can(Capability::ManageLayers)>{tab(RibbonTab::Analysis, "Tahlil")}</Show>
+                <Show when=move || app.profile.with(Option::is_some)>{tab(RibbonTab::Analysis, "Tahlil")}</Show>
                 {tab(RibbonTab::View, "Ko'rinish")}
                 <Show when=move || app.can(Capability::ManageUsers)>{tab(RibbonTab::Admin, "Boshqaruv")}</Show>
             </div>
@@ -173,6 +173,7 @@ fn EditTab() -> impl IntoView {
 
 #[component]
 fn AnalysisTab() -> impl IntoView {
+    let app = App::get();
     let layout: Layout = expect_context();
     let process = move |value: Process, icon: Icon, label: &'static str, hint: &'static str| {
         let active = Signal::derive(move || {
@@ -183,6 +184,8 @@ fn AnalysisTab() -> impl IntoView {
         view! { <Command icon label hint active run=move || layout.open_process(Some(value))/> }
     };
     view! {
+        <Group label="Tarmoq">{process(Process::Route, Icon::Route, "Marshrut", "Yo'llar qatlami bo'yicha yo'l topish")}</Group>
+        <Show when=move || app.can(Capability::ManageLayers)>
         <Group label="Yaqinlik">{process(Process::Buffer, Icon::Buffer, "Bufer", "Obyekt atrofidagi hudud")}</Group>
         <Group label="Ustma-ust">
             {process(Process::Intersection, Icon::Intersect, "Kesishma", "Ikki qatlamning umumiy qismi")}
@@ -195,6 +198,7 @@ fn AnalysisTab() -> impl IntoView {
         <Group label="Asboblar">
             <Command icon=Icon::Tools label="Hammasi" hint="Asboblar paneli" run=move || layout.open_process(None)/>
         </Group>
+        </Show>
     }
 }
 
@@ -228,7 +232,7 @@ fn ViewTab() -> impl IntoView {
                 {left(LeftPanel::Browser, Icon::Browser, "Brauzer")}
             </Show>
             {right(RightPanel::Object, Icon::Object, "Obyekt")}
-            <Show when=move || app.can(Capability::ManageLayers)>
+            <Show when=move || app.profile.with(Option::is_some)>
                 {right(RightPanel::Toolbox, Icon::Tools, "Asboblar")}
             </Show>
             <Command icon=Icon::Table label="Jadval" active=map.table_open

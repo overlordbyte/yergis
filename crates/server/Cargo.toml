@@ -45,6 +45,9 @@ ldap3 = { version = "0.12.1", default-features = false, features = ["tls-rustls-
 roxmltree = "0.21.3"
 jpeg-encoder = "0.7.1"
 tiff = { version = "0.11", features = ["webp"] }
+rstar = "0.13.1"
+base64 = "0.23.1"
+futures-util = "0.3.34"
 
 [dev-dependencies]
 http-body-util = "0.1"

@@ -74,6 +74,7 @@ pub enum Process {
     Dissolve,
     Centroid,
     ConvexHull,
+    Route,
 }
 
 /// Qatlam ustida o'ng tugma bosilgan joy.

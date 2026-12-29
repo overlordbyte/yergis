@@ -3,6 +3,7 @@ import { mapStyle } from "./basemap.js";
 
 /* global maplibregl, terraDraw, terraDrawMaplibreGlAdapter */
 
+const ROUTE_COLOR = "#2f5fd0";
 const HOME = { center: [64.5, 41.4], zoom: 5 };
 const HIGHLIGHT = "yergis-highlight";
 const HIGHLIGHT_COLOR = "#e9b44c";
@@ -41,6 +42,7 @@ export function init(container, basemap, emit) {
 
   map.on("load", () => {
     addHighlight();
+    addRoute();
     startDrawing(emit);
     ready = true;
     if (pendingLayers) setLayers(pendingLayers);
@@ -54,8 +56,9 @@ export function init(container, basemap, emit) {
   map.on("move", reportView);
   map.on("load", reportView);
   map.on("moveend", rememberView);
-  map.on("click", ({ point }) => {
+  map.on("click", ({ point, lngLat }) => {
     if (!ready || draw.getMode() !== "static") return;
+    emit("press", JSON.stringify([lngLat.lng, lngLat.lat]));
     const hits = featuresAt(point).map(({ source, id }) => [Number(source.slice(6)), id]);
     emit("click", JSON.stringify(hits));
   });
@@ -127,6 +130,32 @@ function addHighlight() {
       "circle-stroke-color": HIGHLIGHT_COLOR, "circle-stroke-width": 4,
     },
   });
+}
+
+/** Marshrut: chiziq va bosilgan nuqtalar. */
+function addRoute() {
+  const id = `${HIGHLIGHT}-route`;
+  map.addSource(id, { type: "geojson", data: EMPTY });
+  const line = { type: "line", source: id, filter: ["==", ["geometry-type"], "LineString"], layout: { "line-cap": "round", "line-join": "round" } };
+  const stops = { source: id, filter: ["==", ["geometry-type"], "Point"] };
+  map.addLayer({ ...line, id: `${id}-edge`, paint: { "line-color": "#fff", "line-width": 9 } });
+  map.addLayer({ ...line, id: `${id}-line`, paint: { "line-color": ROUTE_COLOR, "line-width": 5 } });
+  map.addLayer({
+    ...stops, id: `${id}-stop`, type: "circle",
+    paint: { "circle-radius": 10, "circle-color": ROUTE_COLOR, "circle-stroke-color": "#fff", "circle-stroke-width": 2 },
+  });
+  map.addLayer({
+    ...stops, id: `${id}-number`, type: "symbol", paint: { "text-color": "#fff" },
+    layout: { "text-field": ["get", "number"], "text-font": ["Noto Sans Regular"], "text-size": 12, "text-allow-overlap": true },
+  });
+}
+
+export function setRoute(line, stops) {
+  if (!ready) return;
+  const feature = (geometry, properties) => ({ type: "Feature", geometry, properties });
+  const points = JSON.parse(stops).map((coordinates, index) => feature({ type: "Point", coordinates }, { number: `${index + 1}` }));
+  const features = line ? [feature(JSON.parse(line), {}), ...points] : points;
+  map.getSource(`${HIGHLIGHT}-route`).setData({ type: "FeatureCollection", features });
 }
 
 /** Toifalar bo'yicha rang ifodasi yoki bitta rang. */

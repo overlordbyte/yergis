@@ -41,9 +41,11 @@ macro_rules! text_enum {
 mod access;
 mod layer;
 pub mod measure;
+mod route;
 
 pub use access::*;
 pub use layer::*;
+pub use route::*;
 
 use serde::{Deserialize, Serialize};
 

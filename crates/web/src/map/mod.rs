@@ -5,6 +5,7 @@ pub mod browser;
 pub mod contents;
 mod history;
 pub mod object;
+mod route;
 pub mod search;
 pub mod table;
 pub mod toolbox;
@@ -52,6 +53,8 @@ pub enum Tool {
     Split,
     /// Tanlangan obyektga qo'shiladigan obyektni bosish.
     Merge,
+    /// Marshrut nuqtalarini bosish.
+    Route,
 }
 
 /// Xarita sahifasining holati va amallari.
@@ -63,6 +66,8 @@ pub struct MapState {
     pub selection: RwSignal<Option<Selection>>,
     pub tool: RwSignal<Option<Tool>>,
     pub measure: RwSignal<Option<Measure>>,
+    /// Marshrut nuqtalari: uzunlik va kenglik.
+    pub stops: RwSignal<Vec<[f64; 2]>>,
     pub table_open: RwSignal<bool>,
     /// Jadvalda o'chirilgan obyektlar ko'rsatilyaptimi.
     pub deleted_open: RwSignal<bool>,
@@ -82,6 +87,7 @@ impl MapState {
             selection: RwSignal::new(None),
             tool: RwSignal::new(None),
             measure: RwSignal::new(None),
+            stops: RwSignal::new(Vec::new()),
             table_open: RwSignal::new(false),
             deleted_open: RwSignal::new(false),
             basemap_shown: RwSignal::new(true),
@@ -175,6 +181,7 @@ impl MapState {
                 bridge::start_draw(GeometryKind::Line, layer_id);
             }
             Tool::Merge => self.stop_tool(),
+            Tool::Route => self.close(),
         }
         self.tool.set(Some(tool));
     }
@@ -217,6 +224,9 @@ impl MapState {
             if let Some((_, id)) = other {
                 self.merge(*id);
             }
+            return;
+        }
+        if self.tool.get_untracked() == Some(Tool::Route) {
             return;
         }
         // Qatlamlar ustma-ust tushsa, panelda tanlangan qatlamning obyekti ustun turadi.
@@ -363,6 +373,11 @@ pub fn MapCanvas() -> impl IntoView {
         let on_event = move |event| match event {
             MapEvent::Move(position) => map.cursor.set(Some(position)),
             MapEvent::View(view) => map.view.set(Some(view)),
+            MapEvent::Press(point) => {
+                if map.tool.get_untracked() == Some(Tool::Route) {
+                    map.stops.update(|stops| stops.push(point));
+                }
+            }
             MapEvent::Click(hits) => map.on_click(&hits),
             MapEvent::Drawn => map.on_drawn(),
             MapEvent::Change => map.on_change(),

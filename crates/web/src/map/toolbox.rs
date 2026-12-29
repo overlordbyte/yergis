@@ -1,8 +1,9 @@
 //! Fazoviy tahlil asboblari. Natija yangi qatlam bo'ladi.
 
 use leptos::{ev::SubmitEvent, prelude::*};
-use yergis_core::{AnalysisRequest, Layer, Operation};
+use yergis_core::{AnalysisRequest, Capability, Layer, Operation};
 
+use super::route::RouteForm;
 use crate::{
     api,
     icons::Icon,
@@ -11,17 +12,28 @@ use crate::{
     ui::{SelectField, TextField, parse_id},
 };
 
-struct Description {
-    icon: Icon,
-    name: &'static str,
-    about: &'static str,
+pub(super) struct Description {
+    pub icon: Icon,
+    pub name: &'static str,
+    pub about: &'static str,
 }
 
-const PROCESSES: [Process; 5] =
-    [Process::Buffer, Process::Intersection, Process::Dissolve, Process::Centroid, Process::ConvexHull];
+const PROCESSES: [Process; 6] = [
+    Process::Route,
+    Process::Buffer,
+    Process::Intersection,
+    Process::Dissolve,
+    Process::Centroid,
+    Process::ConvexHull,
+];
 
-const fn describe(process: Process) -> Description {
+pub(super) const fn describe(process: Process) -> Description {
     match process {
+        Process::Route => Description {
+            icon: Icon::Route,
+            name: "Marshrut",
+            about: "Yo'llar qatlami bo'yicha eng qisqa yoki eng tez yo'lni topadi.",
+        },
         Process::Buffer => Description {
             icon: Icon::Buffer,
             name: "Bufer",
@@ -52,9 +64,13 @@ const fn describe(process: Process) -> Description {
 
 #[component]
 pub fn Toolbox() -> impl IntoView {
+    let app = App::get();
     let layout: Layout = expect_context();
     let list = move || {
         PROCESSES
+            .into_iter()
+            // Qolgan asboblar natijasi yangi qatlam, uni yaratish esa alohida huquq.
+            .filter(|process| *process == Process::Route || app.can(Capability::ManageLayers))
             .map(|process| {
                 let Description { icon, name, about } = describe(process);
                 view! {
@@ -66,6 +82,7 @@ pub fn Toolbox() -> impl IntoView {
             .collect_view()
     };
     move || match layout.process.get() {
+        Some(Process::Route) => view! { <RouteForm/> }.into_any(),
         Some(process) => view! { <ProcessForm process/> }.into_any(),
         None => view! { <ul class="toolbox">{list()}</ul> }.into_any(),
     }
@@ -103,6 +120,7 @@ fn ProcessForm(process: Process) -> impl IntoView {
             Process::Dissolve => Operation::Dissolve,
             Process::Centroid => Operation::Centroid,
             Process::ConvexHull => Operation::ConvexHull,
+            Process::Route => return Err("marshrut alohida hisoblanadi".into()),
         };
         let layer_id = parse_id(&layer.get_untracked()).ok_or("qatlamni tanlang")?;
         let title = Some(title.get_untracked()).filter(|title| !title.trim().is_empty());

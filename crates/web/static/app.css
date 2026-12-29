@@ -171,6 +171,14 @@ input[type="checkbox"] { accent-color: var(--accent); width: 14px; height: 14px;
 .process .back { justify-self: start; padding-left: 0; border: 0; background: none; color: var(--accent); }
 .process .primary { justify-self: start; }
 
+.stops { list-style: none; margin: 0; padding: 0; }
+.stops li { display: flex; align-items: center; gap: 9px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+.stops b { width: 20px; height: 20px; border-radius: 50%; background: #2f5fd0; color: #fff; font-size: 11px; line-height: 20px; text-align: center; flex: none; }
+.stops span { flex: 1; font-variant-numeric: tabular-nums; }
+.stops small { display: block; }
+.process .actions { margin: 0; }
+.total { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
 /* Obyekt */
 .object { padding: 12px; }
 .object h2 { margin-bottom: 10px; overflow-wrap: anywhere; }

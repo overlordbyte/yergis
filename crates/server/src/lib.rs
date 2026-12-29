@@ -14,6 +14,7 @@ mod mbtiles;
 mod metrics;
 mod raster;
 mod rings;
+mod routing;
 mod sql;
 mod state;
 mod tiles;
@@ -64,12 +65,13 @@ pub fn router(state: AppState) -> Router {
         .merge(layers::routes(state.config.max_upload_mb * 1024 * 1024))
         .merge(features::routes())
         .merge(analysis::routes())
+        .merge(routing::routes())
         .merge(admin::routes())
         .route("/config", get(web::client_config));
 
     Router::new()
         .nest("/api", api)
-        .merge(tiles::routes())
+        .merge(tiles::routes().layer(from_fn_with_state(state.clone(), auth::accept_basic)))
         .merge(interop::routes(&state))
         .route("/healthz", get(health))
         .route("/metrics", get(metrics::report))

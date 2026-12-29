@@ -5,10 +5,12 @@ use sqlx::PgPool;
 use tokio::sync::Semaphore;
 
 use crate::{
-    config::Config, error::Result, extent::ExtentCache, mbtiles::Archive, metrics::Metrics, tiles::TileCache,
+    config::Config, error::Result, extent::ExtentCache, mbtiles::Archive, metrics::Metrics,
+    routing::NetworkCache, tiles::TileCache,
 };
 
 const LOGIN_WINDOW: Duration = Duration::from_secs(300);
+const BASIC_SESSION: Duration = Duration::from_secs(3600);
 const PARALLEL_IMPORTS: usize = 2;
 const TRACKED_LOGINS: u64 = 100_000;
 
@@ -23,6 +25,9 @@ pub struct AppState {
     pub(crate) imports: Arc<Semaphore>,
     /// So'nggi muvaffaqiyatsiz kirish urinishlari soni.
     pub(crate) failed_logins: Cache<String, u32>,
+    /// `Authorization: Basic` yuborgan dasturlar sessiyasi; kalit – sarlavha xeshi.
+    pub(crate) basic_sessions: Cache<Vec<u8>, String>,
+    pub(crate) networks: NetworkCache,
 }
 
 impl AppState {
@@ -37,6 +42,8 @@ impl AppState {
             metrics: Arc::default(),
             imports: Arc::new(Semaphore::new(PARALLEL_IMPORTS)),
             failed_logins: Cache::builder().max_capacity(TRACKED_LOGINS).time_to_live(LOGIN_WINDOW).build(),
+            basic_sessions: Cache::builder().max_capacity(TRACKED_LOGINS).time_to_live(BASIC_SESSION).build(),
+            networks: NetworkCache::new(),
             config: Arc::new(config),
         })
     }

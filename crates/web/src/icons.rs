@@ -39,6 +39,7 @@ pub enum Icon {
     Polygon,
     Print,
     Raster,
+    Route,
     Search,
     Settings,
     Split,
@@ -100,6 +101,9 @@ impl Icon {
             Self::Polygon => "M5 8l8-4 7 6-3 9H7Z",
             Self::Print => "M7 9V4h10v5M5 9h14v7h-3M8 16H5M8 13h8v7H8Z",
             Self::Raster => "M4 5h16v14H4ZM4 16l5-5 4 4 3-3 4 4M15.500 8.500v.01",
+            Self::Route => {
+                "M6 15a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5ZM18 4a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5ZM8.500 17.500H15a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h6.500"
+            }
             Self::Search => "M10.500 4a6.500 6.500 0 1 0 0 13 6.500 6.500 0 0 0 0-13ZM15.500 15.500 20 20",
             Self::Settings => "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4",
             Self::Split => "M4 6h16v12H4ZM14 3l-4 18",

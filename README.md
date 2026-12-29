@@ -28,10 +28,11 @@ Panellar kengligi suriladi, yopiladi va eslab qolinadi. Yorug' va qorong'i mavzu
 - **Ruxsatlar:** tayyor va o'zingiz yaratadigan rollar, har bir qatlam uchun ko'rish yoki tahrirlash huquqi, amallar jurnali
 - **Ishonchlilik:** o'zgarishlar tarixi, o'chirilganni tiklash, bir vaqtda tahrirlashdan himoya
 - **Rastr:** ortofoto va sun'iy yo'ldosh suratlari (GeoTIFF, COG) istalgan koordinata tizimida, oldindan tayyorlamasdan
+- **Marshrut:** yo'llar qatlami bo'yicha eng qisqa yoki eng tez yo'l, bir nechta nuqta orqali, bir tomonlama harakatni hisobga olib
 - **Tahlil:** bufer, kesishma, birlashtirish, markaz nuqtalar, qavariq qobiq
 - **Moslik:** ArcGIS REST `FeatureServer` (o'qish va tahrirlash), WMS 1.1.1 va 1.3.0, WFS 2.0 (o'qish), OGC API – Features, XYZ vector tile
 
-Hozircha yo'q: marshrut, geokodlash, 3D modellar (faqat binoni balandligiga qarab ko'tarish bor), OneID.
+Hozircha yo'q: geokodlash, 3D modellar (faqat binoni balandligiga qarab ko'tarish bor), OneID.
 
 ## Ishga tushirish
 
@@ -117,7 +118,24 @@ ArcGIS Pro'da **Add ArcGIS Server** orqali `http://server/arcgis/rest/services` 
 Tahrirlash uchun qatlam sozlamasida tahrirga ruxsat yoqilgan, rolda esa "Obyektlarni tahrirlash" imkoniyati bo'lishi kerak.
 Parol tarmoqdan o'tadi, shuning uchun production'da faqat HTTPS ishlating.
 
-Boshqa dasturlarda ochiq bo'lmagan qatlamlar uchun `Authorization: Bearer <token>` sarlavhasi kerak; tokenni `POST /api/auth/login` qaytaradi.
+QGIS'da ochiq bo'lmagan qatlam uchun ulanish oynasida **Authentication → Basic** ni tanlab, YerGIS login-parolini kiriting.
+WMS, WFS, OGC API, FeatureServer va vector tile shu usulda ishlaydi. FeatureServer orqali QGIS'dan tahrirlash ham mumkin.
+O'z dasturingizda `Authorization: Bearer <token>` ishlating; tokenni `POST /api/auth/login` qaytaradi.
+
+QGIS 3.34 bilan tekshirilgan: to'rtta xizmatdan o'qish, vector tile, FeatureServer orqali qo'shish, o'zgartirish va o'chirish.
+
+## Marshrut
+
+**Tahlil → Marshrut** da yo'llar qatlamini tanlab, xaritada nuqtalarni bosing. Istalgan chiziqli qatlam bo'ladi, masalan
+[Geofabrik](https://download.geofabrik.de/asia/uzbekistan.html) dagi `gis_osm_roads` Shapefile.
+
+![Uch nuqtali marshrut](docs/marshrut.png)
+
+- Yo'llar umumiy nuqtada ulanadi. Umumiy nuqtasiz kesishgan chiziqlar ko'prik deb qaraladi, ular orasida burilib bo'lmaydi.
+- **Tezlik ustuni** (km/soat) berilsa eng tez, berilmasa eng qisqa yo'l topiladi. Tezligi yozilmagan yo'l 50 km/soat deb olinadi.
+- **Bir tomonlama harakat ustuni** OSM (`yes`, `-1`) va Geofabrik (`F`, `T`, `B`) belgilarini tushunadi.
+- Burilish taqiqlari, svetofor va tirbandlik hisobga olinmaydi, vaqt shuning uchun taxminiy.
+- Tarmoq birinchi so'rovda xotiraga yuklanadi. Baza chetdan o'zgarsa, 10 daqiqagacha eskisi ishlatiladi.
 
 ## Filtr
 

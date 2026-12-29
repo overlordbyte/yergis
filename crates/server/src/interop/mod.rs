@@ -14,7 +14,7 @@ use axum::{
 };
 use tower_http::cors::{Any, CorsLayer};
 
-use crate::state::AppState;
+use crate::{auth::accept_basic, header_layer, state::AppState};
 
 pub fn routes(state: &AppState) -> Router<AppState> {
     // Cookie'ga ruxsat berilmaydi, shuning uchun begona sayt tokensiz faqat ochiq qatlamlarni o'qiydi.
@@ -31,6 +31,9 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .nest("/arcgis/tokens", arcgis::token_routes())
         .route("/wms", get(wms::handle))
         .route("/wfs", get(wfs::handle))
+        // Dastur mehmon sifatida olgan javobini kirgandan keyin ham ishlatib yurmasin.
+        .layer(header_layer(header::CACHE_CONTROL, "no-store"))
+        .layer(from_fn_with_state(state.clone(), accept_basic))
         .layer(cors)
 }
 

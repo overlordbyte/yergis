@@ -77,7 +77,7 @@ pub fn Shell() -> impl IntoView {
             <div class="dock right" hidden=move || !layout.right.get()>
                 <DockTabs>
                     {dock_tab(layout.right_tab, RightPanel::Object, "Obyekt")}
-                    <Show when=move || app.can(yergis_core::Capability::ManageLayers)>
+                    <Show when=move || app.profile.with(Option::is_some)>
                         {dock_tab(layout.right_tab, RightPanel::Toolbox, "Asboblar")}
                     </Show>
                     <CloseDock open=layout.right/>

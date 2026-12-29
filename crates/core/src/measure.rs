@@ -10,6 +10,13 @@ fn degree_length(latitude: f64) -> [f64; 2] {
     [east, north]
 }
 
+/// Ikki yaqin nuqta (uzunlik, kenglik) orasidagi masofa, metr.
+#[must_use]
+pub fn distance(from: [f64; 2], to: [f64; 2]) -> f64 {
+    let [east, north] = degree_length(f64::midpoint(from[1], to[1]));
+    ((to[0] - from[0]) * east).hypot((to[1] - from[1]) * north)
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Measure {
     /// Uzunlik yoki perimetr, metr.
