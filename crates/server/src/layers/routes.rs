@@ -23,6 +23,7 @@ use crate::{
     admin::audit,
     auth::Principal,
     error::{Error, Result},
+    features::search,
     raster,
     state::AppState,
     viewport::to_degrees,
@@ -200,7 +201,13 @@ async fn update(
         return Err(Error::bad_request("masshtab oralig'i 0–24 ichida bo'lsin"));
     }
 
+    let current = record::find(&state.pool, &principal, id).await?;
+    let search_field = settings.search_field.filter(|field| !field.is_empty());
     let mut transaction = state.pool.begin().await?;
+    if current.is_vector() && current.search_field != search_field {
+        let source = current.source(&mut *transaction).await?;
+        search::rebuild_index(&mut transaction, &source, search_field.as_deref()).await?;
+    }
     if let Some(parent_id) = settings.parent_id {
         publish::ensure_group(&mut transaction, parent_id).await?;
         ensure_acyclic(&mut transaction, id, parent_id).await?;
@@ -222,7 +229,7 @@ async fn update(
     .bind(sqlx::types::Json(&settings.style))
     .bind(settings.min_zoom)
     .bind(settings.max_zoom)
-    .bind(settings.search_field.filter(|field| !field.is_empty()))
+    .bind(search_field)
     .execute(&mut *transaction)
     .await?;
     audit::record(&mut *transaction, principal.username(), "layer.update", title).await?;

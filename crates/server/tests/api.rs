@@ -479,6 +479,35 @@ async fn arcgis_clients_can_query(pool: PgPool) {
     assert_eq!(page["features"].as_array().unwrap().len(), 1);
     let count = server.get("", &format!("{base}/query?where=1%3D1&returnCountOnly=true")).await.json();
     assert_eq!(count["count"], 2);
+
+    let ask = async |parameters: &str| {
+        let body = server.get("", &format!("{base}/query?f=json&where=1%3D1&{parameters}")).await.json();
+        let rows = body["features"].as_array().cloned().unwrap_or_default();
+        (rows.into_iter().map(|row| row["attributes"].clone()).collect::<Vec<_>>(), body)
+    };
+    let (rows, _) = ask("outFields=nomi&orderByFields=AHOLI%20ASC").await;
+    assert_eq!(rows[0]["nomi"], "Samarqand");
+    let statistics = r#"[{"statisticType":"sum","onStatisticField":"aholi","outStatisticFieldName":"jami"},
+        {"statisticType":"count","onStatisticField":"fid"}]"#;
+    let encoded = serde_urlencoded::to_string([("outStatistics", statistics)]).unwrap();
+    assert_eq!(ask(&encoded).await.0, [json!({ "jami": 3_550_000, "count_fid": 2 })]);
+    let (rows, body) =
+        ask(&format!("{encoded}&groupByFieldsForStatistics=nomi&orderByFields=jami%20desc")).await;
+    assert_eq!(rows[0], json!({ "nomi": "Toshkent", "jami": 3_000_000, "count_fid": 1 }));
+    assert_eq!(body["fields"][1]["name"], "jami");
+    let (rows, _) = ask("returnDistinctValues=true&outFields=nomi").await;
+    assert_eq!(rows, [json!({ "nomi": "Samarqand" }), json!({ "nomi": "Toshkent" })]);
+    let (_, body) = ask("returnExtentOnly=true&objectIds=1").await;
+    assert_eq!((&body["count"], &body["extent"]["xmin"]), (&json!(1), &json!(69.24)));
+    let near =
+        "geometry=69.24,41.32&geometryType=esriGeometryPoint&units=esriSRUnit_Kilometer&outFields=nomi";
+    assert_eq!(ask(&format!("{near}&distance=1")).await.0.len(), 0);
+    assert_eq!(ask(&format!("{near}&distance=2")).await.0.len(), 1);
+    for wrong in
+        ["orderByFields=yoq", "having=1%3D1", "spatialRel=esriSpatialRelRelation", "outStatistics=%5B1"]
+    {
+        assert_eq!(ask(wrong).await.1["error"]["code"], 400, "{wrong}");
+    }
 }
 
 const SHAPEFILE: &[u8] = include_bytes!("data/uchastkalar.zip");
@@ -581,6 +610,17 @@ async fn arcgis_clients_can_edit(pool: PgPool) {
     assert_eq!(features[1]["attributes"]["nomi"], "Yangi");
     assert!((features[1]["geometry"]["x"].as_f64().unwrap() - 69.24).abs() < 0.001);
     assert_eq!(features.as_array().unwrap().len(), 2);
+
+    // Esri'ning Python kutubxonasi shu ko'rinishda yuboradi.
+    let part = |name: &str, value: &str| {
+        format!("--x\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+    };
+    let body = part("token", &token) + &part("deletes", "1") + "--x--\r\n";
+    let request = Request::post(format!("{base}/applyEdits"))
+        .header(header::CONTENT_TYPE, "multipart/form-data; boundary=x")
+        .body(Body::from(body));
+    let reply = server.send(request.unwrap()).await.json();
+    assert_eq!(reply["deleteResults"][0]["success"], true, "{reply}");
 }
 
 #[sqlx::test(migrations = false)]
@@ -997,4 +1037,72 @@ async fn routes_follow_the_road_layer(pool: PgPool) {
     assert_eq!(route("", there.clone(), Value::Null).await.status, StatusCode::UNAUTHORIZED);
     let viewer = server.user(&admin, "kuzatuvchi", 3).await;
     assert_eq!(route(&viewer, there, Value::Null).await.status, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = false)]
+async fn places_are_found_in_any_script(pool: PgPool) {
+    let server = Server::start(pool).await;
+    let admin = server.admin().await;
+    let square = json!({ "type": "Feature", "properties": { "nomi": "Toshkent shahri" }, "geometry": {
+        "type": "Polygon", "coordinates": [[[69.1, 41.2], [69.4, 41.2], [69.4, 41.4], [69.1, 41.4], [69.1, 41.2]]]
+    }});
+    let data = json!({ "type": "FeatureCollection", "features": [
+        point(70.94, 40.53, json!({ "nomi": "Qo\u{02bb}qon" })), point(69.24, 41.31, json!({ "nomi": "Юнусобод тумани" })),
+        point(66.96, 39.65, json!({ "nomi": "Samarqand" })), point(69.25, 41.31, json!({ "nomi": "100% Chorsu" })), square,
+    ]});
+    let mut layer = server.post(&admin, "/api/layers/import?title=Joylar", data).await.json()[0].clone();
+    layer["search_field"] = "nomi".into();
+    server.set_visibility(&admin, &layer, "public").await;
+    let indexes = "SELECT count(*) FROM pg_indexes WHERE indexname = 'joylar_qidiruv'";
+    let count: i64 = sqlx::query_scalar(indexes).fetch_one(&server.pool).await.unwrap();
+    assert_eq!(count, 1);
+
+    let first = async |text: &str| {
+        let uri = format!("/api/search?{}", serde_urlencoded::to_string([("q", text)]).unwrap());
+        server.get("", &uri).await.json()[0]["text"].as_str().unwrap_or_default().to_owned()
+    };
+    for text in ["Қўқон", "qo'qon", "QÕQON", "qoqon"] {
+        assert_eq!(first(text).await, "Qo\u{02bb}qon", "{text}");
+    }
+    for (text, expected) in [
+        ("yunusobod", "Юнусобод тумани"),
+        ("tumani yunus", "Юнусобод тумани"),
+        ("Самарқанд", "Samarqand"),
+        ("samarkand", "Samarqand"),
+        ("tashkent", "Toshkent shahri"),
+        ("100%", "100% Chorsu"),
+        ("mavjud emas joy", ""),
+    ] {
+        assert_eq!(first(text).await, expected, "{text}");
+    }
+
+    let near = server.get("", "/api/reverse?lon=69.2401&lat=41.31").await.json();
+    let names: Vec<_> = near.as_array().unwrap().iter().map(|hit| hit["text"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Toshkent shahri", "Юнусобод тумани"]);
+    assert_eq!(server.get("", "/api/reverse?lon=60&lat=41").await.json(), json!([]));
+
+    let place = server.get("", "/nominatim/search?q=toshkent&format=jsonv2&limit=1").await.json()[0].clone();
+    assert_eq!(place["boundingbox"], json!(["41.2", "41.4", "69.1", "69.4"]));
+    let service = "/arcgis/rest/services/Qidiruv/GeocodeServer";
+    let key =
+        server.get("", &format!("{service}/suggest?text=qoq")).await.json()["suggestions"][0]["magicKey"]
+            .clone();
+    let uri = format!("{service}/findAddressCandidates?magicKey={}&outSR=102100", key.as_str().unwrap());
+    let found = server.get("", &uri).await.json()["candidates"][0]["location"].clone();
+    assert!((found["x"].as_f64().unwrap() - 7_897_004.8).abs() < 1.0, "{found}");
+    let point = "%7B%22x%22:7897004.8,%22y%22:4943262,%22spatialReference%22:%7B%22wkid%22:102100%7D%7D";
+    let address =
+        server.get("", &format!("{service}/reverseGeocode?location={point}&distance=2000")).await.json();
+    assert_eq!(address["address"]["Address"], "Qo\u{02bb}qon", "{address}");
+    let records = r#"{"records":[{"attributes":{"OBJECTID":7,"SingleLine":"Самарканд"}},{"attributes":{"OBJECTID":8,"SingleLine":"zzz"}}]}"#;
+    let batch = server.form(&format!("{service}/geocodeAddresses"), &[("addresses", records)]).await;
+    assert_eq!(batch["locations"][0]["attributes"]["ResultID"], 7);
+    assert_eq!(batch["locations"][1]["score"], 0);
+
+    server.set_visibility(&admin, &layer, "restricted").await;
+    assert_eq!(first("samarqand").await, "");
+    assert_eq!(
+        server.get("", "/nominatim/reverse?lat=41.31&lon=69.24").await.json()["error"],
+        "Unable to geocode"
+    );
 }

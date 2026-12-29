@@ -30,6 +30,9 @@ pub enum Error {
     Migration(#[from] sqlx::migrate::MigrateError),
     #[error("{0}")]
     Io(std::io::Error),
+    /// Server ishga tushishi uchun sharoit yetarli emas.
+    #[error("{0}")]
+    Setup(String),
     #[error("ichki xato: {0}")]
     Internal(String),
 }
@@ -48,7 +51,7 @@ impl Error {
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::TooManyAttempts => StatusCode::TOO_MANY_REQUESTS,
             Self::Database(error) => return database_error(error),
-            Self::Migration(_) | Self::Io(_) | Self::Internal(_) => {
+            Self::Migration(_) | Self::Io(_) | Self::Setup(_) | Self::Internal(_) => {
                 tracing::error!("{self}");
                 return internal();
             }

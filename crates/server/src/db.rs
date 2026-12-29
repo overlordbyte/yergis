@@ -44,6 +44,13 @@ pub async fn connect(options: PgConnectOptions, max_connections: u32) -> Result<
 /// # Errors
 /// Migratsiya yoki yozish muvaffaqiyatsiz bo'lsa.
 pub async fn prepare(pool: &PgPool, admin_password: Option<&str>) -> Result<()> {
+    let encoding: String =
+        sqlx::query_scalar("SELECT current_setting('server_encoding')").fetch_one(pool).await?;
+    if encoding != "UTF8" {
+        return Err(Error::Setup(format!(
+            "baza kodirovkasi {encoding}, UTF8 kerak: CREATE DATABASE … ENCODING 'UTF8' TEMPLATE template0"
+        )));
+    }
     sqlx::migrate!().run(pool).await?;
 
     let has_users: bool =

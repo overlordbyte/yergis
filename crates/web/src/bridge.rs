@@ -47,6 +47,8 @@ pub enum MapEvent {
     View([f64; 3]),
     /// Bosilgan joy: uzunlik va kenglik. `Click` dan oldin keladi.
     Press([f64; 2]),
+    /// O'ng tugma: ekrandagi x, y va uzunlik, kenglik.
+    Menu([f64; 4]),
     /// Bosilgan joydagi obyektlar (qatlam va obyekt raqami), eng tepadagisi birinchi.
     Click(Vec<(i64, i64)>),
     /// Yangi shakl chizib bo'lindi.
@@ -61,6 +63,7 @@ impl MapEvent {
             "move" => serde_json::from_str(payload).ok().map(Self::Move),
             "view" => serde_json::from_str(payload).ok().map(Self::View),
             "press" => serde_json::from_str(payload).ok().map(Self::Press),
+            "menu" => serde_json::from_str(payload).ok().map(Self::Menu),
             "click" => serde_json::from_str(payload).ok().map(Self::Click),
             "drawn" => Some(Self::Drawn),
             "change" => Some(Self::Change),

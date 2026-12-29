@@ -3,29 +3,27 @@
 //! Har bir `YerGIS` qatlami bitta `0` qatlamli alohida servis bo'lib ko'rinadi.
 
 mod edit;
+mod geocode;
 mod geometry;
+mod query;
 mod token;
 
 use axum::{
-    Form, Json, Router,
-    extract::{Path, State, rejection::FormRejection},
+    Json, Router,
+    extract::{Path, State},
     http::HeaderMap,
     response::{IntoResponse, Response},
     routing::get,
 };
-use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use yergis_core::{Feature, Field, FieldType, GeometryKind, LayerStyle};
 
-use self::geometry::{Area, parse_area, parse_srid, to_esri};
+use self::geometry::to_esri;
 use super::base_url;
 use crate::{
     auth::{Principal, policy::Access},
     error::{Error, Result},
-    features::{
-        filter::Filter,
-        store::{self, MAX_PAGE, Selection},
-    },
+    features::store,
     layers::{
         LayerRecord, VectorSource,
         publish::{WEB_MERCATOR, WGS84},
@@ -48,8 +46,10 @@ pub fn routes() -> Router<AppState> {
         .route("/services", get(services).post(services))
         .route("/services/{name}/FeatureServer", get(service).post(service))
         .route("/services/{name}/FeatureServer/0", get(layer).post(layer))
-        .route("/services/{name}/FeatureServer/0/query", get(query).post(query))
+        .route("/services/{name}/FeatureServer/0/query", get(query::run).post(query::run))
         .merge(edit::routes())
+        .merge(geocode::routes())
+        .fallback(async || EsriError(Error::NotFound))
 }
 
 pub use token::{routes as token_routes, unwrap_token};
@@ -95,12 +95,13 @@ async fn find_service(state: &AppState, principal: &Principal, name: &str) -> Re
 }
 
 async fn services(State(state): State<AppState>, principal: Principal) -> EsriResult {
-    let services: Vec<Value> = record::list(&state.pool, &principal)
+    let mut services: Vec<Value> = record::list(&state.pool, &principal)
         .await?
         .into_iter()
         .filter(LayerRecord::is_vector)
         .map(|record| json!({ "name": record.name, "type": "FeatureServer" }))
         .collect();
+    services.push(json!({ "name": geocode::NAME, "type": "GeocodeServer" }));
     Ok(Json(json!({ "currentVersion": VERSION, "folders": [], "services": services })))
 }
 
@@ -150,16 +151,16 @@ async fn layer(State(state): State<AppState>, principal: Principal, Path(name): 
         "templates": [template(&record, &source)],
         "supportsRollbackOnFailureParameter": true,
         "supportsApplyEditsWithGlobalIds": false,
-        "supportsStatistics": false,
-        "supportsAdvancedQueries": false,
+        "supportsStatistics": true,
+        "supportsAdvancedQueries": true,
         "maxRecordCount": PAGE_SIZE,
         "supportedQueryFormats": "JSON, geoJSON",
         "advancedQueryCapabilities": {
             "supportsPagination": true,
-            "supportsStatistics": false,
-            "supportsOrderBy": false,
-            "supportsDistinct": false,
-            "supportsReturningQueryExtent": false,
+            "supportsStatistics": true,
+            "supportsOrderBy": true,
+            "supportsDistinct": true,
+            "supportsReturningQueryExtent": true,
         },
         "drawingInfo": { "renderer": renderer(&record, source.kind()) },
         "hasAttachments": false,
@@ -187,157 +188,6 @@ fn template(record: &LayerRecord, source: &VectorSource) -> Value {
     })
 }
 
-#[derive(Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-struct QueryParameters {
-    f: String,
-    #[serde(rename = "where")]
-    filter: String,
-    object_ids: String,
-    geometry: String,
-    #[serde(rename = "inSR")]
-    in_sr: String,
-    #[serde(rename = "outSR")]
-    out_sr: String,
-    out_fields: String,
-    return_geometry: String,
-    return_count_only: String,
-    return_ids_only: String,
-    result_offset: String,
-    result_record_count: String,
-}
-
-impl Default for QueryParameters {
-    fn default() -> Self {
-        let empty = String::new;
-        Self {
-            f: "json".into(),
-            filter: empty(),
-            object_ids: empty(),
-            geometry: empty(),
-            in_sr: empty(),
-            out_sr: empty(),
-            out_fields: empty(),
-            return_geometry: "true".into(),
-            return_count_only: empty(),
-            return_ids_only: empty(),
-            result_offset: empty(),
-            result_record_count: empty(),
-        }
-    }
-}
-
-impl QueryParameters {
-    fn selection(&self, source: &VectorSource) -> Result<Selection> {
-        let mut searchable = source.fields.clone();
-        searchable.push(Field { name: source.id_column.clone(), kind: FieldType::Integer });
-        let filter = self.filter.trim();
-        let ids: Option<Vec<i64>> = match self.object_ids.trim() {
-            "" => None,
-            text => Some(
-                text.split(',')
-                    .map(|id| id.trim().parse().map_err(|_| Error::bad_request("objectIds noto'g'ri")))
-                    .collect::<Result<_>>()?,
-            ),
-        };
-        let (bbox, shape) = match parse_area(&self.geometry, &self.in_sr)? {
-            Some(Area::Envelope(bbox)) => (Some(bbox), None),
-            Some(Area::Shape(shape)) => (None, Some(shape)),
-            None => (None, None),
-        };
-        let page = parse_number(&self.result_record_count)?.unwrap_or(PAGE_SIZE);
-        Ok(Selection {
-            bbox,
-            shape,
-            filter: if filter.is_empty() { None } else { Some(Filter::parse(filter, &searchable)?) },
-            ids,
-            // Keyingi sahifa bor-yo'qligini bilish uchun bitta ortiq so'raladi.
-            limit: page.clamp(1, PAGE_SIZE.min(MAX_PAGE - 1)) + 1,
-            offset: parse_number(&self.result_offset)?.unwrap_or(0),
-            output_srid: parse_srid(&self.out_sr)?.unwrap_or(WGS84),
-        })
-    }
-
-    /// Bo'sh `outFields` – faqat identifikator, `*` – hammasi.
-    fn fields(&self, source: &VectorSource) -> Vec<Field> {
-        let requested: Vec<&str> = self.out_fields.split(',').map(str::trim).collect();
-        let all = requested.contains(&"*");
-        source
-            .fields
-            .iter()
-            .filter(|field| all || requested.contains(&field.name.as_str()))
-            .cloned()
-            .collect()
-    }
-}
-
-async fn query(
-    State(state): State<AppState>,
-    principal: Principal,
-    Path(name): Path<String>,
-    parameters: Result<Form<QueryParameters>, FormRejection>,
-) -> EsriResult {
-    let Form(parameters) = parameters?;
-    let source = find_service(&state, &principal, &name).await?.source(&state.pool).await?;
-    let mut selection = parameters.selection(&source)?;
-    let geojson = parameters.f.eq_ignore_ascii_case("geojson");
-    if geojson {
-        selection.output_srid = WGS84;
-    }
-
-    if is_true(&parameters.return_count_only) {
-        return Ok(Json(json!({ "count": store::count(&state.pool, &source, &selection).await? })));
-    }
-    if is_true(&parameters.return_ids_only) {
-        let ids = store::select_ids(&state.pool, &source, &selection).await?;
-        return Ok(Json(json!({ "objectIdFieldName": source.id_column, "objectIds": ids })));
-    }
-
-    let mut features = store::select(&state.pool, &source, &selection).await?;
-    let page = usize::try_from(selection.limit - 1).unwrap_or(usize::MAX);
-    let exceeded = features.len() > page;
-    features.truncate(page);
-    let fields = parameters.fields(&source);
-    let with_geometry = !parameters.return_geometry.eq_ignore_ascii_case("false");
-    for feature in &mut features {
-        feature.properties.retain(|name, _| fields.iter().any(|field| field.name == *name));
-        if let Some(id) = feature.id {
-            feature.properties.insert(source.id_column.clone(), id.into());
-        }
-        if !with_geometry {
-            feature.geometry = Value::Null;
-        }
-    }
-
-    if geojson {
-        return Ok(Json(json!({
-            "type": "FeatureCollection",
-            "features": features,
-            "properties": { "exceededTransferLimit": exceeded },
-        })));
-    }
-    let features: Vec<Value> = features.into_iter().map(esri_feature).collect();
-    Ok(Json(json!({
-        "objectIdFieldName": source.id_column,
-        "geometryType": geometry_type(source.kind()),
-        "spatialReference": spatial_reference(selection.output_srid),
-        "fields": esri_fields(&source, &fields),
-        "exceededTransferLimit": exceeded,
-        "features": features,
-    })))
-}
-
-fn is_true(text: &str) -> bool {
-    text.eq_ignore_ascii_case("true")
-}
-
-fn parse_number(text: &str) -> Result<Option<i64>> {
-    match text.trim() {
-        "" => Ok(None),
-        text => text.parse().map(Some).map_err(|_| Error::bad_request("son kutilgan edi")),
-    }
-}
-
 fn spatial_reference(srid: i32) -> Value {
     if srid == WEB_MERCATOR {
         json!({ "wkid": ESRI_WEB_MERCATOR, "latestWkid": WEB_MERCATOR })
@@ -347,9 +197,13 @@ fn spatial_reference(srid: i32) -> Value {
 }
 
 async fn envelope(state: &AppState, source: &VectorSource) -> Result<Value> {
-    Ok(store::extent(&state.pool, source, WGS84).await?.map_or(Value::Null, |[xmin, ymin, xmax, ymax]| {
-        json!({ "xmin": xmin, "ymin": ymin, "xmax": xmax, "ymax": ymax, "spatialReference": spatial_reference(WGS84) })
-    }))
+    Ok(esri_envelope(store::extent(&state.pool, source, WGS84).await?, WGS84))
+}
+
+fn esri_envelope(extent: Option<[f64; 4]>, srid: i32) -> Value {
+    extent.map_or(Value::Null, |[xmin, ymin, xmax, ymax]| {
+        json!({ "xmin": xmin, "ymin": ymin, "xmax": xmax, "ymax": ymax, "spatialReference": spatial_reference(srid) })
+    })
 }
 
 fn geometry_type(kind: GeometryKind) -> Value {
@@ -362,27 +216,30 @@ fn geometry_type(kind: GeometryKind) -> Value {
 }
 
 fn esri_fields(source: &VectorSource, fields: &[Field]) -> Vec<Value> {
-    let id = json!({ "name": source.id_column, "alias": source.id_column, "type": "esriFieldTypeOID",
-        "editable": false, "nullable": false });
-    let rest = fields.iter().map(|field| {
-        let kind = match field.kind {
-            // Esri `Integer` 32 bitli; katta sonlar Double'da yo'qolmaydi.
-            FieldType::Integer | FieldType::Real => "esriFieldTypeDouble",
-            FieldType::Boolean | FieldType::Text | FieldType::Date | FieldType::Other => {
-                "esriFieldTypeString"
-            }
-        };
-        let mut description = json!({
-            "name": field.name, "alias": field.name, "type": kind, "nullable": true,
-            // Massiv yoki JSON matn bo'lib ko'rinadi, uni qaytarib yozish ma'lumotni buzardi.
-            "editable": field.kind != FieldType::Other,
-        });
-        if kind == "esriFieldTypeString" {
-            description["length"] = MAX_TEXT_LENGTH.into();
-        }
-        description
+    let id = id_field(source);
+    std::iter::once(id).chain(fields.iter().map(esri_field)).collect()
+}
+
+fn id_field(source: &VectorSource) -> Value {
+    json!({ "name": source.id_column, "alias": source.id_column, "type": "esriFieldTypeOID",
+        "editable": false, "nullable": false })
+}
+
+fn esri_field(field: &Field) -> Value {
+    let kind = match field.kind {
+        // Esri `Integer` 32 bitli; katta sonlar Double'da yo'qolmaydi.
+        FieldType::Integer | FieldType::Real => "esriFieldTypeDouble",
+        FieldType::Boolean | FieldType::Text | FieldType::Date | FieldType::Other => "esriFieldTypeString",
+    };
+    let mut description = json!({
+        "name": field.name, "alias": field.name, "type": kind, "nullable": true,
+        // Massiv yoki JSON matn bo'lib ko'rinadi, uni qaytarib yozish ma'lumotni buzardi.
+        "editable": field.kind != FieldType::Other,
     });
-    std::iter::once(id).chain(rest).collect()
+    if kind == "esriFieldTypeString" {
+        description["length"] = MAX_TEXT_LENGTH.into();
+    }
+    description
 }
 
 fn renderer(record: &LayerRecord, kind: GeometryKind) -> Value {
@@ -428,8 +285,15 @@ fn symbol(style: &LayerStyle, color: &str, kind: GeometryKind) -> Value {
 }
 
 fn esri_feature(feature: Feature) -> Value {
-    let attributes: Map<String, Value> = feature
-        .properties
+    let attributes = esri_attributes(feature.properties);
+    match to_esri(&feature.geometry) {
+        Some(geometry) => json!({ "attributes": attributes, "geometry": geometry }),
+        None => json!({ "attributes": attributes }),
+    }
+}
+
+fn esri_attributes(properties: Map<String, Value>) -> Map<String, Value> {
+    properties
         .into_iter()
         .map(|(name, value)| {
             let value = match value {
@@ -439,9 +303,5 @@ fn esri_feature(feature: Feature) -> Value {
             };
             (name, value)
         })
-        .collect();
-    match to_esri(&feature.geometry) {
-        Some(geometry) => json!({ "attributes": attributes, "geometry": geometry }),
-        None => json!({ "attributes": attributes }),
-    }
+        .collect()
 }

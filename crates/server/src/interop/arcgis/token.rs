@@ -3,7 +3,9 @@
 use axum::{
     Form, Json, Router,
     body::{Body, to_bytes},
-    extract::{DefaultBodyLimit, FromRequestParts, Request, State, rejection::FormRejection},
+    extract::{
+        DefaultBodyLimit, FromRequest, FromRequestParts, Multipart, Request, State, rejection::FormRejection,
+    },
     http::{HeaderMap, HeaderValue, Method, header},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -53,6 +55,10 @@ struct TokenParameter {
 /// Cookie e'tiborga olinmaydi: bu manzillar begona saytlardan ham ochiq, tahrir esa faqat aniq
 /// yuborilgan token bilan mumkin bo'lishi kerak.
 pub async fn unwrap_token(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let request = match flatten_multipart(request).await {
+        Ok(request) => request,
+        Err(error) => return super::EsriError(error).into_response(),
+    };
     let (mut parts, body) = request.into_parts();
     parts.headers.remove(header::COOKIE);
 
@@ -82,6 +88,32 @@ pub async fn unwrap_token(State(state): State<AppState>, request: Request, next:
         }
     }
     next.run(Request::from_parts(parts, body)).await
+}
+
+/// Esri kutubxonalari tahrirni `multipart/form-data` qilib yuboradi. U oddiy formaga aylantiriladi,
+/// shunda qolgan kod bitta ko'rinish bilan ishlaydi.
+async fn flatten_multipart(request: Request) -> Result<Request, Error> {
+    let is_multipart = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|kind| kind.as_bytes().starts_with(b"multipart/form-data"));
+    if !is_multipart {
+        return Ok(request);
+    }
+    let (mut parts, body) = request.into_parts();
+    let unreadable = |_| Error::bad_request("forma buzuq yoki juda katta");
+    let mut form = Multipart::from_request(Request::from_parts(parts.clone(), body), &())
+        .await
+        .map_err(|error| unreadable(error.status()))?;
+    let mut fields = Vec::new();
+    while let Some(field) = form.next_field().await.map_err(|error| unreadable(error.status()))? {
+        let name = field.name().unwrap_or_default().to_owned();
+        fields.push((name, field.text().await.map_err(|error| unreadable(error.status()))?));
+    }
+    let body = serde_urlencoded::to_string(&fields).map_err(|error| Error::bad_request(error.to_string()))?;
+    parts.headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(FORM));
+    parts.headers.remove(header::CONTENT_LENGTH);
+    Ok(Request::from_parts(parts, Body::from(body)))
 }
 
 fn invalid_token() -> Json<Value> {

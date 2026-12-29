@@ -71,6 +71,8 @@ pub struct MapState {
     pub table_open: RwSignal<bool>,
     /// Jadvalda o'chirilgan obyektlar ko'rsatilyaptimi.
     pub deleted_open: RwSignal<bool>,
+    /// O'ng tugma bosilgan joy: ekrandagi x, y va uzunlik, kenglik.
+    pub menu: RwSignal<Option<[f64; 4]>>,
     pub basemap_shown: RwSignal<bool>,
     pub tilted: RwSignal<bool>,
     /// Kursor ostidagi uzunlik va kenglik.
@@ -90,6 +92,7 @@ impl MapState {
             stops: RwSignal::new(Vec::new()),
             table_open: RwSignal::new(false),
             deleted_open: RwSignal::new(false),
+            menu: RwSignal::new(None),
             basemap_shown: RwSignal::new(true),
             tilted: RwSignal::new(false),
             cursor: RwSignal::new(None),
@@ -378,6 +381,7 @@ pub fn MapCanvas() -> impl IntoView {
                     map.stops.update(|stops| stops.push(point));
                 }
             }
+            MapEvent::Menu(place) => map.menu.set(Some(place)),
             MapEvent::Click(hits) => map.on_click(&hits),
             MapEvent::Drawn => map.on_drawn(),
             MapEvent::Change => map.on_change(),

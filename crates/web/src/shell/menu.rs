@@ -1,10 +1,11 @@
-//! Qatlam ustida o'ng tugma bilan ochiladigan menyu.
+//! O'ng tugma menyulari: qatlam ustida va xaritada.
 
 use leptos::prelude::*;
-use yergis_core::Capability;
+use wasm_bindgen_futures::JsFuture;
+use yergis_core::{Capability, SearchHit};
 
-use super::layout::{Dialog, Layout, MenuAt};
-use crate::{icons::Icon, map::MapState, map::table::EXPORTS, state::App};
+use super::layout::{Dialog, Layout, MenuAt, Process};
+use crate::{api, icons::Icon, map::MapState, map::table::EXPORTS, state::App};
 
 #[component]
 pub fn LayerMenu() -> impl IntoView {
@@ -63,6 +64,82 @@ pub fn LayerMenu() -> impl IntoView {
                     <hr/>
                     {item(Icon::Settings, "Xossalar…", Box::new(move || layout.dialog.set(Some(Dialog::Properties(id)))))}
                 })}
+            </div>
+        })
+    }
+}
+
+#[component]
+pub fn MapMenu() -> impl IntoView {
+    let app = App::get();
+    let layout: Layout = expect_context();
+    let map: MapState = expect_context();
+    // `None` – hali so'ralmagan.
+    let nearby = RwSignal::new(None::<Vec<SearchHit>>);
+    Effect::new(move || {
+        map.menu.track();
+        nearby.set(None);
+    });
+    let close = move || map.menu.set(None);
+    let found = move || {
+        let hits = nearby.get()?;
+        if hits.is_empty() {
+            return Some(view! { <p class="note">"Yaqin atrofda nomli obyekt yo'q."</p> }.into_any());
+        }
+        let row = |hit: SearchHit| {
+            let open = move |_| {
+                map.select(hit.layer_id, hit.feature_id, false);
+                close();
+            };
+            view! { <button role="menuitem" on:click=open><span>{hit.text}<small>{hit.layer_title}</small></span></button> }
+        };
+        Some(hits.into_iter().take(6).map(row).collect_view().into_any())
+    };
+    move || {
+        let [x, y, longitude, latitude] = map.menu.get()?;
+        let coordinates = format!("{latitude:.6}, {longitude:.6}");
+        let copy = {
+            let text = coordinates.clone();
+            move |_| {
+                let text = text.clone();
+                app.run(async move {
+                    // Himoyasiz (HTTP) manzilda yoki ruxsat bo'lmasa nusxalab bo'lmaydi, matnni ko'rsatamiz.
+                    let is_copied = window().is_secure_context()
+                        && JsFuture::from(window().navigator().clipboard().write_text(&text)).await.is_ok();
+                    app.notify(if is_copied { "Koordinata nusxalandi" } else { &text });
+                    Ok(())
+                });
+                close();
+            }
+        };
+        let ask = move |_| {
+            app.run(async move {
+                let path = format!("/reverse?lon={longitude}&lat={latitude}");
+                nearby.set(Some(api::get(&path).await?));
+                Ok(())
+            });
+        };
+        let add_stop = move |_| {
+            if layout.process.get_untracked() != Some(Process::Route) {
+                layout.open_process(Some(Process::Route));
+            }
+            map.stops.update(|stops| stops.push([longitude, latitude]));
+            close();
+        };
+        Some(view! {
+            <div class="menu-backdrop" on:click=move |_| close() on:contextmenu=move |event| {
+                event.prevent_default();
+                close();
+            }></div>
+            <div class="context-menu" role="menu" style=format!("left: min({x}px, calc(100vw - 230px)); top: min({y}px, calc(100vh - 340px))")>
+                <strong>{coordinates}</strong>
+                <button role="menuitem" on:click=copy>{Icon::File.view()} "Koordinatani nusxalash"</button>
+                <button role="menuitem" on:click=ask>{Icon::Info.view()} "Bu yerda nima bor?"</button>
+                <Show when=move || app.profile.with(Option::is_some)>
+                    <button role="menuitem" on:click=add_stop>{Icon::Route.view()} "Marshrutga qo'shish"</button>
+                </Show>
+                {move || nearby.with(Option::is_some).then(|| view! { <hr/> })}
+                {found}
             </div>
         })
     }

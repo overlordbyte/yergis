@@ -18,7 +18,9 @@ pub fn App() -> impl IntoView {
         if event.key() != "Escape" {
             return;
         }
-        if layout.menu.get_untracked().is_some() {
+        if map.menu.get_untracked().is_some() {
+            map.menu.set(None);
+        } else if layout.menu.get_untracked().is_some() {
             layout.menu.set(None);
         } else if app.login_open.get_untracked() {
             app.login_open.set(false);

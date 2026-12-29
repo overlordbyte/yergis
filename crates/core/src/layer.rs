@@ -315,12 +315,18 @@ pub struct MergeRequest {
     pub revision: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SearchHit {
     pub layer_id: i64,
     pub layer_title: String,
     pub feature_id: i64,
     pub text: String,
+    /// Obyekt ustidagi nuqta: uzunlik va kenglik.
+    pub location: [f64; 2],
+    /// G'arb, janub, sharq, shimol.
+    pub extent: [f64; 4],
+    /// 1 – aniq moslik.
+    pub score: f64,
 }
 
 /// GeoJSON kiritish: `geometry` berilmasa, tahrirda eski geometriya saqlanadi.

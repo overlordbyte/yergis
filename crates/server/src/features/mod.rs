@@ -5,8 +5,9 @@ pub mod export;
 pub mod filter;
 mod history;
 mod routes;
-mod search;
+pub mod search;
 pub mod store;
+pub mod summary;
 pub mod writer;
 
 use axum::Router;

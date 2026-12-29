@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::{
     error::{Error, Result},
-    features::store::{BoundingBox, Shape},
+    features::store::{BoundingBox, Relation, Shape},
     layers::publish::{WEB_MERCATOR, WGS84},
     rings::{Ring, assemble, signed_area},
 };
@@ -13,6 +13,61 @@ use crate::{
 pub enum Area {
     Envelope(BoundingBox),
     Shape(Shape),
+}
+
+/// Esri'da munosabat so'rov shakliga nisbatan aytiladi: `Contains` – shakl obyektni o'z ichiga oladi.
+pub fn parse_relation(text: &str) -> Result<Relation> {
+    Ok(match text.trim() {
+        ""
+        | "esriSpatialRelIntersects"
+        | "esriSpatialRelEnvelopeIntersects"
+        | "esriSpatialRelIndexIntersects" => Relation::Intersects,
+        "esriSpatialRelContains" => Relation::Inside,
+        "esriSpatialRelWithin" => Relation::Covers,
+        "esriSpatialRelTouches" => Relation::Touches,
+        "esriSpatialRelCrosses" => Relation::Crosses,
+        "esriSpatialRelOverlaps" => Relation::Overlaps,
+        other => return Err(Error::bad_request(format!("`{other}` munosabati qo'llanmaydi"))),
+    })
+}
+
+/// So'rovdagi masofa, metrda.
+pub fn parse_distance(distance: &str, units: &str) -> Result<Option<f64>> {
+    let distance = distance.trim();
+    if distance.is_empty() {
+        return Ok(None);
+    }
+    let factor = match units.trim() {
+        "" | "esriSRUnit_Meter" => 1.0,
+        "esriSRUnit_Kilometer" => 1000.0,
+        "esriSRUnit_Foot" => 0.3048,
+        "esriSRUnit_StatuteMile" => 1609.344,
+        "esriSRUnit_NauticalMile" | "esriSRUnit_USNauticalMile" => 1852.0,
+        other => return Err(Error::bad_request(format!("`{other}` birligi qo'llanmaydi"))),
+    };
+    let number = distance.parse::<f64>().ok().filter(|number| number.is_finite() && *number >= 0.0);
+    let meters = number.ok_or_else(|| Error::bad_request("distance manfiy bo'lmagan son bo'lsin"))? * factor;
+    Ok(Some(meters).filter(|meters| *meters > 0.0))
+}
+
+impl Area {
+    /// To'rtburchak bilan oddiy kesishish indeksga to'g'ridan-to'g'ri tushadi, qolganlari shakl orqali.
+    pub fn into_conditions(self, relation: Relation) -> (Option<BoundingBox>, Option<(Shape, Relation)>) {
+        match self {
+            Self::Envelope(bbox) if relation == Relation::Intersects => (Some(bbox), None),
+            Self::Envelope(BoundingBox { corners: [west, south, east, north], srid }) => {
+                let geojson = if west >= east && south >= north {
+                    json!({ "type": "Point", "coordinates": [west, south] })
+                } else {
+                    json!({ "type": "Polygon", "coordinates": [
+                        [[west, south], [east, south], [east, north], [west, north], [west, south]]
+                    ]})
+                };
+                (None, Some((Shape { geojson, srid }, relation)))
+            }
+            Self::Shape(shape) => (None, Some((shape, relation))),
+        }
+    }
 }
 
 /// `3857`, `102100` yoki `{"wkid": 102100}`.

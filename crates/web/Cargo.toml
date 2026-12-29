@@ -21,7 +21,7 @@ leptos = { version = "0.8", features = ["csr"] }
 wasm-bindgen.workspace = true
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = [
-    "Blob", "DomRect", "Element", "File", "FileList", "HtmlInputElement", "Location", "PointerEvent", "Storage",
+    "Blob", "Clipboard", "DomRect", "Element", "File", "FileList", "HtmlInputElement", "Location", "Navigator", "PointerEvent", "Storage",
 ] }
 
 [lints.clippy]

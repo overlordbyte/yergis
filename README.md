@@ -28,11 +28,12 @@ Panellar kengligi suriladi, yopiladi va eslab qolinadi. Yorug' va qorong'i mavzu
 - **Ruxsatlar:** tayyor va o'zingiz yaratadigan rollar, har bir qatlam uchun ko'rish yoki tahrirlash huquqi, amallar jurnali
 - **Ishonchlilik:** o'zgarishlar tarixi, o'chirilganni tiklash, bir vaqtda tahrirlashdan himoya
 - **Rastr:** ortofoto va sun'iy yo'ldosh suratlari (GeoTIFF, COG) istalgan koordinata tizimida, oldindan tayyorlamasdan
+- **Geokodlash:** nom bo'yicha topish va nuqta bo'yicha aniqlash; kirill, lotin va yangi alifbo farqlanmaydi, imlo xatosi kechiriladi
 - **Marshrut:** yo'llar qatlami bo'yicha eng qisqa yoki eng tez yo'l, bir nechta nuqta orqali, bir tomonlama harakatni hisobga olib
 - **Tahlil:** bufer, kesishma, birlashtirish, markaz nuqtalar, qavariq qobiq
-- **Moslik:** ArcGIS REST `FeatureServer` (o'qish va tahrirlash), WMS 1.1.1 va 1.3.0, WFS 2.0 (o'qish), OGC API – Features, XYZ vector tile
+- **Moslik:** ArcGIS REST `FeatureServer` (o'qish, statistika va tahrirlash) va `GeocodeServer`, Nominatim, WMS 1.1.1 va 1.3.0, WFS 2.0 (o'qish), OGC API – Features, XYZ vector tile
 
-Hozircha yo'q: geokodlash, 3D modellar (faqat binoni balandligiga qarab ko'tarish bor), OneID.
+Hozircha yo'q: 3D modellar (faqat binoni balandligiga qarab ko'tarish bor), OneID.
 
 ## Ishga tushirish
 
@@ -112,6 +113,8 @@ gdal_translate -of COG -co COMPRESS=JPEG kirish.tif chiqish.tif
 | ArcGIS Pro, QGIS (FeatureServer) | `http://server/arcgis/rest/services/<qatlam>/FeatureServer` |
 | WMS | `http://server/wms` |
 | WFS | `http://server/wfs` |
+| ArcGIS (manzil qidirish) | `http://server/arcgis/rest/services/Qidiruv/GeocodeServer` |
+| Nominatim biladigan dasturlar | `http://server/nominatim` |
 | Vector tile | `http://server/tiles/<qatlam>/{z}/{x}/{y}.pbf` |
 
 ArcGIS Pro'da **Add ArcGIS Server** orqali `http://server/arcgis/rest/services` ni qo'shing va YerGIS login-paroli bilan kiring.
@@ -123,6 +126,21 @@ WMS, WFS, OGC API, FeatureServer va vector tile shu usulda ishlaydi. FeatureServ
 O'z dasturingizda `Authorization: Bearer <token>` ishlating; tokenni `POST /api/auth/login` qaytaradi.
 
 QGIS 3.34 bilan tekshirilgan: to'rtta xizmatdan o'qish, vector tile, FeatureServer orqali qo'shish, o'zgartirish va o'chirish.
+Esri'ning rasmiy `arcgis` Python kutubxonasi (2.4) bilan: so'rov, statistika, tahrirlash va geokodlash. ArcGIS Pro'ning o'zida hali sinalmagan.
+
+## Geokodlash
+
+Qatlam xossalarida **Umumiy qidiruvda ishlatiladigan ustun** tanlansa, u qidiruv oynasida va yuqoridagi manzillarda topiladi.
+Tayyor manzillar bazasi yo'q: o'zingizning manzil qatlamingizni yoki Geofabrik'dagi `gis_osm_places` ni yuklang.
+
+- «Қўқон», «Qoʻqon», «Qo'qon» va «QÕQON» bir xil hisoblanadi, «samarkand» esa «Samarqand» ni topadi.
+- Xaritada o'ng tugma → **Bu yerda nima bor?** shu nuqta atrofidagi obyektlarni ko'rsatadi.
+- YerGIS yaratgan jadvalga indeks avtomatik qo'yiladi. Tashqi katta jadvalga o'zingiz qo'ying, aks holda qidiruv 2 soniyada to'xtatiladi:
+
+```sql
+CREATE INDEX ON sxema.jadval USING gin (yergis.fold("nomi"::text) gin_trgm_ops);
+CREATE INDEX ON sxema.jadval ((left(yergis.fold("nomi"::text), 200) COLLATE "C"));
+```
 
 ## Marshrut
 

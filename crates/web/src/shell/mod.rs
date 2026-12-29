@@ -10,7 +10,7 @@ use leptos::prelude::*;
 
 use self::{
     layout::{Edge, Layout, LeftPanel, Page, RightPanel, Splitter},
-    menu::LayerMenu,
+    menu::{LayerMenu, MapMenu},
     ribbon::Ribbon,
     status::StatusBar,
 };
@@ -91,6 +91,7 @@ pub fn Shell() -> impl IntoView {
         </main>
         <StatusBar/>
         <LayerMenu/>
+        <MapMenu/>
         <Dialogs/>
     }
 }

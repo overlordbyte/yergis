@@ -50,6 +50,29 @@ pub struct Shape {
     pub srid: i32,
 }
 
+/// Obyekt berilgan shaklga nisbatan qanday joylashgan bo'lishi kerak.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Relation {
+    #[default]
+    Intersects,
+    /// Obyekt shaklning ichida.
+    Inside,
+    /// Obyekt shaklni to'liq qoplaydi.
+    Covers,
+    Touches,
+    Crosses,
+    Overlaps,
+    /// Shaklgacha ko'pi bilan shuncha metr.
+    Near(f64),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Order {
+    /// Mavjudligi tekshirilgan ustun nomi.
+    pub column: String,
+    pub descending: bool,
+}
+
 /// Yozish uchun qiymatlar; tahrirda `geometry` bo'lmasa, eskisi saqlanadi.
 #[derive(Debug, Clone, Default)]
 pub struct Edit {
@@ -68,10 +91,11 @@ impl From<FeatureInput> for Edit {
 #[derive(Debug, Clone)]
 pub struct Selection {
     pub bbox: Option<BoundingBox>,
-    /// Ixtiyoriy shakl bilan kesishadigan obyektlar.
-    pub shape: Option<Shape>,
+    pub shape: Option<(Shape, Relation)>,
     pub filter: Option<Filter>,
     pub ids: Option<Vec<i64>>,
+    /// Teng qiymatlar doim identifikator bo'yicha tartiblanadi.
+    pub order: Vec<Order>,
     pub limit: i64,
     pub offset: i64,
     pub output_srid: i32,
@@ -79,7 +103,16 @@ pub struct Selection {
 
 impl Default for Selection {
     fn default() -> Self {
-        Self { bbox: None, shape: None, filter: None, ids: None, limit: 100, offset: 0, output_srid: WGS84 }
+        Self {
+            bbox: None,
+            shape: None,
+            filter: None,
+            ids: None,
+            order: Vec::new(),
+            limit: 100,
+            offset: 0,
+            output_srid: WGS84,
+        }
     }
 }
 
@@ -89,12 +122,8 @@ impl Selection {
         if let Some(bbox) = self.bbox {
             push_bbox(query, source, bbox);
         }
-        if let Some(Shape { geojson, srid }) = &self.shape {
-            query.push(format!(
-                " AND ST_Intersects(ST_Transform({}, {srid}), ST_SetSRID(ST_GeomFromGeoJSON(",
-                source.geom_sql()
-            ));
-            query.push_bind(geojson.clone()).push(format!("::jsonb), {srid}))"));
+        if let Some((shape, relation)) = &self.shape {
+            push_shape(query, source, shape, *relation);
         }
         if let Some(ids) = &self.ids {
             query.push(format!(" AND {} = ANY (", source.id_sql())).push_bind(ids.clone()).push(")");
@@ -103,6 +132,43 @@ impl Selection {
             query.push(" AND ");
             filter.push_sql(query);
         }
+    }
+}
+
+fn push_shape(
+    query: &mut QueryBuilder<'_, Postgres>,
+    source: &VectorSource,
+    Shape { geojson, srid }: &Shape,
+    relation: Relation,
+) {
+    let function = match relation {
+        Relation::Intersects => "ST_Intersects",
+        Relation::Inside => "ST_CoveredBy",
+        Relation::Covers => "ST_Covers",
+        Relation::Touches => "ST_Touches",
+        Relation::Crosses => "ST_Crosses",
+        Relation::Overlaps => "ST_Overlaps",
+        Relation::Near(meters) => {
+            let geom = source.geom_sql();
+            query.push(format!(
+                " AND ST_DWithin(ST_Transform({geom}, {WGS84})::geography, ST_Transform(ST_SetSRID(ST_GeomFromGeoJSON("
+            ));
+            query.push_bind(geojson.clone()).push(format!("::jsonb), {srid}), {WGS84})::geography, "));
+            query.push_bind(meters).push(")");
+            return;
+        }
+    };
+    query.push(format!(
+        " AND {function}(ST_Transform({}, {srid}), ST_SetSRID(ST_GeomFromGeoJSON(",
+        source.geom_sql()
+    ));
+    query.push_bind(geojson.clone()).push(format!("::jsonb), {srid}))"));
+}
+
+pub fn push_order(query: &mut QueryBuilder<'_, Postgres>, alias: &str, order: &[Order]) {
+    for (index, Order { column, descending }) in order.iter().enumerate() {
+        query.push(if index == 0 { " ORDER BY " } else { ", " });
+        query.push(format!("{alias}.{}{}", ident(column), if *descending { " DESC NULLS LAST" } else { "" }));
     }
 }
 
@@ -151,8 +217,14 @@ pub async fn select_all(pool: &PgPool, source: &VectorSource, selection: &Select
         table = source.table_sql(),
     ));
     selection.push_where(&mut query, source);
-    query.push(format!(" ORDER BY {} LIMIT ", source.id_sql()));
-    query.push_bind(selection.limit.max(0)).push(" OFFSET ").push_bind(selection.offset.max(0));
+    let mut order = selection.order.clone();
+    order.push(Order { column: source.id_column.clone(), descending: false });
+    push_order(&mut query, "t", &order);
+    query
+        .push(" LIMIT ")
+        .push_bind(selection.limit.max(0))
+        .push(" OFFSET ")
+        .push_bind(selection.offset.max(0));
 
     let rows: Vec<FeatureRow> = query.build_query_as().fetch_all(pool).await?;
     let features = rows
@@ -240,15 +312,27 @@ pub fn revision_sql(source: &VectorSource) -> String {
 
 /// Berilgan SRID'dagi qamrov; bo'sh qatlamda `None`.
 pub async fn extent(pool: &PgPool, source: &VectorSource, srid: i32) -> Result<Option<[f64; 4]>> {
-    let corners: (Option<f64>, Option<f64>, Option<f64>, Option<f64>) = sqlx::query_as(&format!(
+    selected_extent(pool, source, &Selection { output_srid: srid, ..Selection::default() }).await
+}
+
+/// Shartga mos obyektlar qamrovi, `output_srid` da.
+pub async fn selected_extent(
+    pool: &PgPool,
+    source: &VectorSource,
+    selection: &Selection,
+) -> Result<Option<[f64; 4]>> {
+    let mut query = QueryBuilder::new(format!(
         "SELECT ST_XMin(e), ST_YMin(e), ST_XMax(e), ST_YMax(e)
-         FROM (SELECT ST_Transform(ST_SetSRID(ST_Extent({geom})::geometry, {from}), {srid}) AS e FROM {table} t) b",
+         FROM (SELECT ST_Transform(ST_SetSRID(ST_Extent({geom})::geometry, {from}), {srid}) AS e FROM {table} t",
         geom = source.geom_sql(),
         from = source.srid,
+        srid = selection.output_srid,
         table = source.table_sql(),
-    ))
-    .fetch_one(pool)
-    .await?;
+    ));
+    selection.push_where(&mut query, source);
+    query.push(") b");
+    let corners: (Option<f64>, Option<f64>, Option<f64>, Option<f64>) =
+        query.build_query_as().fetch_one(pool).await?;
     Ok(match corners {
         (Some(west), Some(south), Some(east), Some(north)) => Some([west, south, east, north]),
         _ => None,

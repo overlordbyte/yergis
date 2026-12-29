@@ -250,6 +250,9 @@ tr.is-active td, tr.is-active th { background: var(--accent-soft) !important; }
 .context-menu [role="menuitem"] { display: flex; align-items: center; justify-content: flex-start; gap: 9px; width: 100%; padding: 5px 9px; border: 0; border-radius: var(--radius); background: none; color: inherit; text-decoration: none; }
 .context-menu [role="menuitem"]:hover, .context-menu [role="menuitem"]:focus-visible { background: var(--accent-soft); }
 .context-menu .ico { color: var(--muted); }
+.context-menu small { display: block; }
+.context-menu span { min-width: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.context-menu .note { padding: 5px 9px; }
 .context-menu hr { margin: 4px 0; border: 0; border-top: 1px solid var(--line); }
 
 /* Oynalar */

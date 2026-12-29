@@ -56,6 +56,11 @@ export function init(container, basemap, emit) {
   map.on("move", reportView);
   map.on("load", reportView);
   map.on("moveend", rememberView);
+  map.on("contextmenu", ({ lngLat, originalEvent }) => {
+    originalEvent.preventDefault();
+    if (!ready || draw.getMode() !== "static") return;
+    emit("menu", JSON.stringify([originalEvent.clientX, originalEvent.clientY, lngLat.lng, lngLat.lat]));
+  });
   map.on("click", ({ point, lngLat }) => {
     if (!ready || draw.getMode() !== "static") return;
     emit("press", JSON.stringify([lngLat.lng, lngLat.lat]));

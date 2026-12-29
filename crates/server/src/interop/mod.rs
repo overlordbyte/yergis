@@ -1,6 +1,7 @@
 //! Boshqa GIS dasturlar uchun mos API'lar; begona saytlardan ham ochiq.
 
 mod arcgis;
+mod nominatim;
 mod ogc;
 mod wfs;
 mod wms;
@@ -27,6 +28,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .nest("/ogc", ogc::routes())
         // GDAL va QGIS manzilni oxirgi chiziqcha bilan ham so'raydi.
         .route("/ogc/", get(ogc::landing))
+        .nest("/nominatim", nominatim::routes())
         .nest("/arcgis/rest", arcgis)
         .nest("/arcgis/tokens", arcgis::token_routes())
         .route("/wms", get(wms::handle))
