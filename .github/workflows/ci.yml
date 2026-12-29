@@ -19,7 +19,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --exclude yergis-web --all-targets -- -D warnings
       - run: cargo clippy --locked -p yergis-web --target wasm32-unknown-unknown -- -D warnings
-      - run: docker compose up --build --wait db
+      - run: docker compose up --wait db
       - run: cargo test --locked
       - run: cargo xtask web
 

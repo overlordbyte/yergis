@@ -182,7 +182,7 @@ Qatlamga kirish qoidasi bitta joyda: `crates/server/src/auth/policy.rs`. Foydala
 bo'lib o'tadi, ustun va jadval nomlari `sql.rs` da ekranlanadi.
 
 ```sh
-docker compose up -d --build db
+docker compose up -d --wait db
 DATABASE_URL=postgres://yergis:$POSTGRES_PASSWORD@localhost/yergis cargo test
 ```
 

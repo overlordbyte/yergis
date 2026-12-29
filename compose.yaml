@@ -1,6 +1,8 @@
 services:
   db:
-    build: { context: docker, dockerfile: db.Dockerfile }
+    image: postgis/postgis:18-3.7
+    # Bu image faqat amd64 uchun chiqadi; ARM kompyuterda Docker uni emulyatsiya qiladi.
+    platform: linux/amd64
     environment:
       POSTGRES_USER: yergis
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?.env faylida POSTGRES_PASSWORD ni belgilang}
