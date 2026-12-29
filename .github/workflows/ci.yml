@@ -30,8 +30,24 @@ jobs:
       YERGIS_ADMIN_PASSWORD: ci-parol-12345
     steps:
       - uses: actions/checkout@v4
-      - run: docker compose up --build --wait
+      # Tashkilot sertifikati yig'ish muhitiga yetib borishini ham tekshiramiz.
+      - run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=sinov -keyout /dev/null -out docker/certs/sinov.crt
+          docker compose up --build --wait
+          docker build --target build --tag yergis-build .
+          docker run --rm yergis-build openssl verify /usr/local/share/ca-certificates/sinov.crt
       - run: curl --fail --retry 10 --retry-all-errors --retry-delay 2 http://127.0.0.1:8080/healthz
       - run: curl --fail http://127.0.0.1:8080/ | grep -q YerGIS
       - if: failure()
         run: docker compose logs
+
+  windows-certificates:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File docker/sertifikat.ps1
+      - shell: bash
+        run: |
+          openssl crl2pkcs7 -nocrl -certfile docker/certs/windows.crt | openssl pkcs7 -print_certs -noout | grep -c subject
+          curl --fail --silent --head --cacert docker/certs/windows.crt https://index.crates.io/config.json

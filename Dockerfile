@@ -1,4 +1,7 @@
 FROM rust:1-trixie AS build
+# Tashkilot sertifikatlari (bo'lsa); docker/sertifikat.ps1 ga qarang.
+COPY docker/certs/ /usr/local/share/ca-certificates/
+RUN update-ca-certificates
 RUN rustup target add wasm32-unknown-unknown
 WORKDIR /src
 COPY . .

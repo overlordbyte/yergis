@@ -44,6 +44,10 @@ docker compose up --build
 
 <http://localhost:8080> ni oching va `admin` nomi bilan kiring.
 
+Yig'ishda `SSL certificate … unable to get local issuer certificate` chiqsa, tarmog'ingiz HTTPS'ni o'z sertifikati bilan
+tekshiradi. Windows'da avval `powershell -ExecutionPolicy Bypass -File docker/sertifikat.ps1` ni bajaring; boshqa tizimda
+tashkilot sertifikatini `docker/certs/` ga `.crt` kengaytmasi bilan qo'ying.
+
 ### Docker'siz
 
 Rust 1.88+, PostgreSQL 18 va PostGIS 3 kerak (`docker compose up -d db` ham bazani beradi). Ilk ishga tushishda
