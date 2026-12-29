@@ -16,23 +16,30 @@ name = "yergis_server"
 
 [dependencies]
 yergis-core.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 argon2 = "0.5"
 axum = "0.8"
 clap = { version = "4", features = ["derive", "env"] }
+encoding_rs = "0.8.44"
 hex = "0.4"
 mime_guess = "2"
 moka = { version = "0.12", features = ["future"] }
 rand = "0.9"
+rusqlite = { version = "0.32", features = ["bundled"] }
 rust-embed = "8"
+serde.workspace = true
+serde_json.workspace = true
+serde_urlencoded = "0.7"
 sha2 = "0.10"
+shapefile = "0.9.0"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "macros", "migrate", "json"] }
+tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+tiny-skia = "0.12.0"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync"] }
 tower-http = { version = "0.6", features = ["compression-br", "compression-gzip", "cors", "set-header", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zip = { version = "9.7.3", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 http-body-util = "0.1"

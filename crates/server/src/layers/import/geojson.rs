@@ -1,81 +1,84 @@
-//! `GeoJSON` importi: ustun turlari ma'lumotdan aniqlanadi.
+//! `GeoJSON`: ustun turlari ma'lumotdan aniqlanadi. Boshqa formatlar ham nomlarni shu yerda moslaydi.
 
 use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use sqlx::{PgConnection, types::Json};
 use yergis_core::{Field, FieldType, GeometryKind};
 
-use super::publish::{GEOM_COLUMN, ID_COLUMN, NewTable, create_table};
+use super::{Dataset, Geometry, Row, storage_kind};
 use crate::{
     error::{Error, Result},
-    sql::ident,
+    layers::publish::{GEOM_COLUMN, ID_COLUMN, WGS84},
 };
 
 const MAX_NAME_BYTES: usize = 55;
 
 #[derive(Deserialize)]
-pub struct GeoJson {
+struct GeoJson {
     #[serde(rename = "type")]
     kind: String,
     features: Vec<InputFeature>,
 }
 
-#[derive(Deserialize, serde::Serialize)]
+#[derive(Deserialize)]
 struct InputFeature {
     geometry: Option<Value>,
     #[serde(default)]
     properties: Option<Map<String, Value>>,
 }
 
-pub async fn import(connection: &mut PgConnection, title: &str, mut data: GeoJson) -> Result<NewTable> {
-    if data.kind != "FeatureCollection" || data.features.is_empty() {
-        return Err(Error::bad_request("bo'sh bo'lmagan GeoJSON FeatureCollection kerak"));
+pub fn read(bytes: &[u8]) -> Result<Dataset> {
+    let unreadable = "fayl o'qilmadi: GeoJSON, GeoPackage yoki zip ichidagi Shapefile kerak";
+    let mut data: GeoJson = serde_json::from_slice(bytes)
+        .map_err(|error| Error::BadRequest(format!("{unreadable} ({error})")))?;
+    if data.kind != "FeatureCollection" {
+        return Err(Error::bad_request("GeoJSON FeatureCollection kerak"));
     }
     let kind = common_kind(&data.features);
     let fields = normalize(&mut data.features);
-    let table = create_table(connection, title, kind, &fields).await?;
-
-    let names: Vec<String> = fields.iter().map(|field| ident(&field.name)).collect();
-    let columns: String = names.iter().map(|name| format!("{name}, ")).collect();
-    let values: String = names.iter().map(|name| format!("r.{name}, ")).collect();
-    let geometry = "ST_Force2D(ST_SetSRID(ST_GeomFromGeoJSON(f -> 'geometry'), 4326))";
-    let geometry = match kind {
-        GeometryKind::Line | GeometryKind::Polygon => format!("ST_Multi({geometry})"),
-        GeometryKind::Point | GeometryKind::Mixed => geometry.to_owned(),
-    };
-    let table_sql = table.table_sql();
-    sqlx::query(&format!(
-        "INSERT INTO {table_sql} ({columns}{geom})
-         SELECT {values}CASE WHEN jsonb_typeof(f -> 'geometry') = 'object' THEN {geometry} END
-         FROM jsonb_array_elements($1) f,
-              jsonb_populate_record(NULL::{table_sql}, f -> 'properties') r",
-        geom = ident(GEOM_COLUMN),
-    ))
-    .bind(Json(&data.features))
-    .execute(&mut *connection)
-    .await?;
-    sqlx::query(&format!("ANALYZE {table_sql}")).execute(connection).await?;
-    Ok(table)
+    let rows = data
+        .features
+        .into_iter()
+        .map(|feature| Row {
+            geometry: feature.geometry.filter(Value::is_object).map_or(Geometry::Missing, Geometry::GeoJson),
+            properties: feature.properties.unwrap_or_default(),
+        })
+        .collect();
+    Ok(Dataset { name: "GeoJSON".into(), kind, fields, srid: Some(WGS84), rows })
 }
 
 fn common_kind(features: &[InputFeature]) -> GeometryKind {
-    let types: Vec<&str> =
-        features.iter().filter_map(|feature| feature.geometry.as_ref()?.get("type")?.as_str()).collect();
-    let mut kinds = types.iter().map(|name| GeometryKind::from_type_name(name));
+    let mut kinds = features
+        .iter()
+        .filter_map(|feature| feature.geometry.as_ref()?.get("type")?.as_str())
+        .map(storage_kind);
     let Some(first) = kinds.next() else {
         return GeometryKind::Mixed;
     };
-    let uniform = kinds.all(|kind| kind == first);
-    // MultiPoint `POINT` ustuniga sig'maydi.
-    if uniform && !types.contains(&"MultiPoint") { first } else { GeometryKind::Mixed }
+    if kinds.all(|kind| kind == first) { first } else { GeometryKind::Mixed }
+}
+
+/// Fayldagi nomlardan takrorlanmas ustun nomlari.
+pub fn column_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut used = reserved();
+    names
+        .map(|name| {
+            let column = column_name(name, &used);
+            used.insert(column.clone());
+            column
+        })
+        .collect()
+}
+
+fn reserved() -> HashSet<String> {
+    HashSet::from([ID_COLUMN.to_owned(), GEOM_COLUMN.to_owned()])
 }
 
 /// Xossa nomlarini ustun nomiga moslaydi va har biri uchun tur tanlaydi.
 fn normalize(features: &mut [InputFeature]) -> Vec<Field> {
     let mut columns: HashMap<String, String> = HashMap::new();
-    let mut used = HashSet::from([ID_COLUMN.to_owned(), GEOM_COLUMN.to_owned()]);
+    let mut used = reserved();
     let mut order = Vec::new();
     let mut types: HashMap<String, Option<FieldType>> = HashMap::new();
 

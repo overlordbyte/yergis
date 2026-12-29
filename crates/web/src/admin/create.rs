@@ -1,7 +1,6 @@
 //! Yangi qatlam: fayldan, bazadagi jadvaldan, bo'sh jadval, guruh yoki tahlil natijasi.
 
 use leptos::{ev::SubmitEvent, prelude::*};
-use wasm_bindgen_futures::JsFuture;
 use web_sys::HtmlInputElement;
 use yergis_core::{
     AnalysisRequest, Field, FieldType, GeometryKind, Layer, NewLayer, Operation, SpatialTable,
@@ -24,7 +23,7 @@ enum Method {
 }
 
 const METHODS: [(Method, &str); 5] = [
-    (Method::Import, "GeoJSON fayl"),
+    (Method::Import, "Fayldan"),
     (Method::Table, "Bazadagi jadval"),
     (Method::Empty, "Bo'sh qatlam"),
     (Method::Group, "Guruh"),
@@ -66,11 +65,18 @@ fn ParentField(value: RwSignal<String>) -> impl IntoView {
     view! { <SelectField label="Guruh" value options=Signal::derive(move || group_options(app, None))/> }
 }
 
+const EXTENSIONS: [&str; 4] = [".geojson", ".json", ".gpkg", ".zip"];
+
+fn title_from(file_name: &str) -> &str {
+    EXTENSIONS.iter().find_map(|extension| file_name.strip_suffix(extension)).unwrap_or(file_name)
+}
+
 #[component]
 fn ImportForm() -> impl IntoView {
     let app = App::get();
     let title = RwSignal::new(String::new());
     let parent = RwSignal::new(String::new());
+    let srid = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
     let input = NodeRef::<leptos::html::Input>::new();
     let submit = move |event: SubmitEvent| {
@@ -78,31 +84,37 @@ fn ImportForm() -> impl IntoView {
         let file = input.get_untracked().and_then(|input: HtmlInputElement| input.files()?.get(0));
         app.run(async move {
             let file = file.ok_or("faylni tanlang")?;
-            let title = match title.get_untracked().trim() {
-                "" => file.name().trim_end_matches(".geojson").trim_end_matches(".json").to_owned(),
-                title => title.to_owned(),
-            };
+            let file_name = file.name();
+            let title = title.get_untracked();
+            let title = if title.trim().is_empty() { title_from(&file_name) } else { title.trim() };
+            let mut path = format!("/layers/import?title={}", api::encode(title));
+            for (name, value) in [("parent_id", parent.get_untracked()), ("srid", srid.get_untracked())] {
+                if !value.trim().is_empty() {
+                    path.push_str(&format!("&{name}={}", api::encode(value.trim())));
+                }
+            }
             busy.set(true);
-            let outcome = async {
-                let text = JsFuture::from(file.text()).await.ok().and_then(|text| text.as_string());
-                let text = text.ok_or("faylni o'qib bo'lmadi")?;
-                let parent = parent.get_untracked();
-                let parent = if parent.is_empty() { String::new() } else { format!("&parent_id={parent}") };
-                api::post_text(&format!("/layers/import?title={}{parent}", api::encode(&title)), text).await
-            };
-            let outcome: api::Result<Layer> = outcome.await;
+            let outcome: api::Result<Vec<Layer>> = api::post_file(&path, file).await;
             busy.set(false);
-            finish(app, outcome?).await
+            let created = outcome?;
+            match created.as_slice() {
+                [layer] => app.notify(&format!("«{}» qo'shildi", layer.title)),
+                layers => app.notify(&format!("{} ta qatlam qo'shildi", layers.len())),
+            }
+            app.reload_layers().await
         });
     };
     view! {
         <form on:submit=submit>
-            <p class="note">"GeoJSON FeatureCollection, 64 MB gacha, WGS84 koordinatalarda."</p>
+            <p class="note">
+                "GeoJSON, GeoPackage (.gpkg) yoki Shapefile. Shapefile'ning .shp, .dbf va .prj fayllarini bitta zip'ga joylang."
+            </p>
             <div class="grid">
                 <label class="field"><span>"Fayl"</span>
-                    <input type="file" accept=".geojson,.json,application/geo+json" node_ref=input/></label>
+                    <input type="file" accept=".geojson,.json,.gpkg,.zip" node_ref=input/></label>
                 <TextField label="Nomi (bo'sh bo'lsa, fayl nomi)" value=title/>
                 <ParentField value=parent/>
+                <TextField label="SRID (bo'sh bo'lsa, fayldan olinadi)" value=srid kind="number"/>
             </div>
             <button type="submit" class="primary" disabled=busy>
                 {move || if busy.get() { "Yuklanmoqda…" } else { "Import qilish" }}

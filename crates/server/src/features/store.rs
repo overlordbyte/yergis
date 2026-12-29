@@ -43,10 +43,33 @@ impl BoundingBox {
     }
 }
 
+/// O'z koordinata tizimidagi `GeoJSON` geometriya.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shape {
+    pub geojson: Value,
+    pub srid: i32,
+}
+
+/// Yozish uchun qiymatlar; tahrirda `geometry` bo'lmasa, eskisi saqlanadi.
+#[derive(Debug, Clone, Default)]
+pub struct Edit {
+    pub geometry: Option<Shape>,
+    pub properties: Map<String, Value>,
+}
+
+impl From<FeatureInput> for Edit {
+    fn from(input: FeatureInput) -> Self {
+        let geometry = input.geometry.map(|geojson| Shape { geojson, srid: WGS84 });
+        Self { geometry, properties: input.properties }
+    }
+}
+
 /// O'qish shartlari.
 #[derive(Debug, Clone)]
 pub struct Selection {
     pub bbox: Option<BoundingBox>,
+    /// Ixtiyoriy shakl bilan kesishadigan obyektlar.
+    pub shape: Option<Shape>,
     pub filter: Option<Filter>,
     pub ids: Option<Vec<i64>>,
     pub limit: i64,
@@ -56,7 +79,7 @@ pub struct Selection {
 
 impl Default for Selection {
     fn default() -> Self {
-        Self { bbox: None, filter: None, ids: None, limit: 100, offset: 0, output_srid: WGS84 }
+        Self { bbox: None, shape: None, filter: None, ids: None, limit: 100, offset: 0, output_srid: WGS84 }
     }
 }
 
@@ -65,6 +88,13 @@ impl Selection {
         query.push(" WHERE true");
         if let Some(bbox) = self.bbox {
             push_bbox(query, source, bbox);
+        }
+        if let Some(Shape { geojson, srid }) = &self.shape {
+            query.push(format!(
+                " AND ST_Intersects(ST_Transform({}, {srid}), ST_SetSRID(ST_GeomFromGeoJSON(",
+                source.geom_sql()
+            ));
+            query.push_bind(geojson.clone()).push(format!("::jsonb), {srid}))"));
         }
         if let Some(ids) = &self.ids {
             query.push(format!(" AND {} = ANY (", source.id_sql())).push_bind(ids.clone()).push(")");
@@ -173,13 +203,9 @@ pub async fn describe(pool: &PgPool, source: VectorSource) -> Result<LayerSchema
     Ok(LayerSchema { fields: source.fields, feature_count, extent })
 }
 
-pub async fn insert(
-    connection: &mut PgConnection,
-    source: &VectorSource,
-    input: FeatureInput,
-) -> Result<i64> {
-    let geometry = input.geometry.ok_or_else(|| Error::bad_request("geometriya kerak"))?;
-    validate_geometry(connection, source, &geometry).await?;
+pub async fn insert(connection: &mut PgConnection, source: &VectorSource, input: Edit) -> Result<i64> {
+    let Shape { geojson, srid } = input.geometry.ok_or_else(|| Error::bad_request("geometriya kerak"))?;
+    validate_geometry(connection, source, &geojson).await?;
     let columns = known_columns(source, &input.properties)?;
     let names: String = columns.iter().map(|name| format!("{name}, ")).collect();
     let values: String = columns.iter().map(|name| format!("r.{name}, ")).collect();
@@ -189,11 +215,11 @@ pub async fn insert(
          SELECT {values}{geometry} FROM jsonb_populate_record(NULL::{table}, $1) r
          RETURNING {id}::bigint",
         geom = ident(&source.geom_column),
-        geometry = geometry_sql(source, "$2"),
+        geometry = geometry_sql(source, "$2", srid),
         id = ident(&source.id_column),
     ))
     .bind(Json(input.properties))
-    .bind(geometry)
+    .bind(geojson)
     .fetch_one(&mut *connection)
     .await?;
     bump_version(connection, source.layer_id).await?;
@@ -205,13 +231,17 @@ pub async fn update(
     connection: &mut PgConnection,
     source: &VectorSource,
     id: i64,
-    input: FeatureInput,
+    input: Edit,
 ) -> Result<()> {
     let mut assignments: Vec<String> =
         known_columns(source, &input.properties)?.iter().map(|name| format!("{name} = r.{name}")).collect();
-    if let Some(geometry) = &input.geometry {
-        validate_geometry(connection, source, geometry).await?;
-        assignments.push(format!("{} = {}", ident(&source.geom_column), geometry_sql(source, "g.geometry")));
+    if let Some(Shape { geojson, srid }) = &input.geometry {
+        validate_geometry(connection, source, geojson).await?;
+        assignments.push(format!(
+            "{} = {}",
+            ident(&source.geom_column),
+            geometry_sql(source, "g.geometry", *srid)
+        ));
     }
     if assignments.is_empty() {
         return Err(Error::bad_request("o'zgartirish uchun qiymat yo'q"));
@@ -225,7 +255,7 @@ pub async fn update(
         id = source.id_sql(),
     ))
     .bind(Json(input.properties))
-    .bind(input.geometry)
+    .bind(input.geometry.map(|shape| shape.geojson))
     .bind(id)
     .execute(&mut *connection)
     .await?;
@@ -257,10 +287,10 @@ fn known_columns(source: &VectorSource, properties: &Map<String, Value>) -> Resu
         .collect()
 }
 
-/// WGS84 `GeoJSON` parametrini qatlam tizimi va turiga o'giradigan ifoda.
-fn geometry_sql(source: &VectorSource, input: &str) -> String {
+/// `GeoJSON` parametrini qatlam tizimi va turiga o'giradigan ifoda.
+fn geometry_sql(source: &VectorSource, input: &str, srid: i32) -> String {
     let geometry =
-        format!("ST_Transform(ST_SetSRID(ST_GeomFromGeoJSON({input}::jsonb), {WGS84}), {})", source.srid);
+        format!("ST_Transform(ST_SetSRID(ST_GeomFromGeoJSON({input}::jsonb), {srid}), {})", source.srid);
     if source.geometry_type.to_ascii_uppercase().starts_with("MULTI") {
         format!("ST_Multi({geometry})")
     } else {

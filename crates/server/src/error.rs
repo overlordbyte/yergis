@@ -1,6 +1,6 @@
 use axum::{
     Json,
-    extract::rejection::{FormRejection, JsonRejection, QueryRejection},
+    extract::rejection::{BytesRejection, FormRejection, JsonRejection, QueryRejection},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
@@ -99,4 +99,4 @@ macro_rules! from_rejection {
         })+
     };
 }
-from_rejection!(JsonRejection, QueryRejection, FormRejection);
+from_rejection!(BytesRejection, JsonRejection, QueryRejection, FormRejection);

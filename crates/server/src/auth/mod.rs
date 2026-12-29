@@ -14,7 +14,7 @@ use axum::{
 };
 use yergis_core::{Credentials, Profile};
 
-pub use session::Principal;
+pub use session::{LIFETIME_SECONDS, Principal};
 
 use crate::{
     admin::audit,
@@ -36,6 +36,13 @@ async fn login(
     body: Result<Json<Credentials>, JsonRejection>,
 ) -> Result<impl IntoResponse> {
     let Json(credentials) = body?;
+    let token = authenticate(&state, credentials).await?;
+    let cookie = session::cookie(&token, state.config.secure_cookie);
+    Ok((AppendHeaders([(header::SET_COOKIE, cookie)]), Json(serde_json::json!({ "token": token }))))
+}
+
+/// Login va parolni tekshirib, yangi sessiya tokenini qaytaradi.
+pub async fn authenticate(state: &AppState, credentials: Credentials) -> Result<String> {
     let username = credentials.username.trim().to_lowercase();
     let failures = state.failed_logins.get(&username).await.unwrap_or(0);
     if failures >= MAX_FAILED_LOGINS {
@@ -57,8 +64,7 @@ async fn login(
     state.failed_logins.invalidate(&username).await;
     let token = session::create(&state.pool, user_id).await?;
     audit::record(&state.pool, Some(&username), "login", &username).await?;
-    let cookie = session::cookie(&token, state.config.secure_cookie);
-    Ok((AppendHeaders([(header::SET_COOKIE, cookie)]), Json(serde_json::json!({ "token": token }))))
+    Ok(token)
 }
 
 async fn logout(State(state): State<AppState>, principal: Principal) -> Result<impl IntoResponse> {

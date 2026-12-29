@@ -6,9 +6,11 @@ mod auth;
 pub mod config;
 pub mod db;
 mod error;
+mod extent;
 mod features;
 mod interop;
 mod layers;
+mod rings;
 mod sql;
 mod state;
 mod tiles;
@@ -54,7 +56,7 @@ pub async fn serve(config: Config) -> Result<()> {
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .merge(auth::routes())
-        .merge(layers::routes())
+        .merge(layers::routes(state.config.max_upload_mb * 1024 * 1024))
         .merge(features::routes())
         .merge(analysis::routes())
         .merge(admin::routes())
@@ -63,7 +65,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .nest("/api", api)
         .merge(tiles::routes())
-        .merge(interop::routes())
+        .merge(interop::routes(&state))
         .route("/healthz", get(health))
         .fallback(web::asset)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))

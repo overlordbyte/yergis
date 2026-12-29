@@ -1,8 +1,9 @@
 use axum::{
     Json, Router,
+    body::Bytes,
     extract::{
-        Path, Query, State,
-        rejection::{JsonRejection, QueryRejection},
+        DefaultBodyLimit, Path, Query, State,
+        rejection::{BytesRejection, JsonRejection, QueryRejection},
     },
     http::StatusCode,
     routing::{get, patch, post},
@@ -12,7 +13,7 @@ use sqlx::PgConnection;
 use yergis_core::{Capability, Grant, Layer, LayerSchema, LayerSettings, NewLayer, SpatialTable};
 
 use super::{
-    import::{self, GeoJson},
+    import,
     publish::{self, Registration, TableRef},
     record,
 };
@@ -23,10 +24,10 @@ use crate::{
     state::AppState,
 };
 
-pub fn routes() -> Router<AppState> {
+pub fn routes(max_upload: usize) -> Router<AppState> {
     Router::new()
         .route("/layers", get(list).post(create))
-        .route("/layers/import", post(import_geojson))
+        .route("/layers/import", post(import_file).layer(DefaultBodyLimit::max(max_upload)))
         .route("/layers/{id}", patch(update).delete(unpublish))
         .route("/layers/{id}/schema", get(schema))
         .route("/layers/{id}/grants", get(grants).put(set_grants))
@@ -102,25 +103,51 @@ async fn create(
 struct ImportQuery {
     title: String,
     parent_id: Option<i64>,
+    /// Fayldagi koordinata tizimi noma'lum yoki xato bo'lsa.
+    srid: Option<i32>,
 }
 
-async fn import_geojson(
+/// Fayl so'rov tanasida keladi. Bir nechta qatlamli fayl uchun guruh ochiladi.
+async fn import_file(
     State(state): State<AppState>,
     principal: Principal,
     query: Result<Query<ImportQuery>, QueryRejection>,
-    body: Result<Json<GeoJson>, JsonRejection>,
-) -> Result<(StatusCode, Json<Layer>)> {
+    body: Result<Bytes, BytesRejection>,
+) -> Result<(StatusCode, Json<Vec<Layer>>)> {
     principal.require(Capability::ManageLayers)?;
-    let Query(ImportQuery { title, parent_id }) = query?;
-    let Json(data) = body?;
+    let Query(ImportQuery { title, parent_id, srid }) = query?;
+    let bytes = body?;
+    // Import ko'p xotira oladi, shuning uchun bir vaqtdagilari cheklangan.
+    let _permit = state.imports.acquire().await.map_err(|error| Error::Internal(error.to_string()))?;
+    let datasets = tokio::task::spawn_blocking(move || import::read(&bytes))
+        .await
+        .map_err(|error| Error::Internal(error.to_string()))??;
+
     let mut transaction = state.pool.begin().await?;
-    let table = import::import(&mut transaction, &title, data).await?;
-    let registration =
-        Registration { title: &title, parent_id, editable: true, table: Some(table.reference()) };
-    let id = publish::register(&mut transaction, registration).await?;
-    audit::record(&mut *transaction, principal.username(), "layer.import", &title).await?;
+    sqlx::query("SET LOCAL statement_timeout = '5min'").execute(&mut *transaction).await?;
+    let several = datasets.len() > 1;
+    let parent_id = if several {
+        let group = Registration { title: &title, parent_id, editable: false, table: None };
+        Some(publish::register(&mut transaction, group).await?)
+    } else {
+        parent_id
+    };
+    let mut ids = Vec::with_capacity(datasets.len());
+    for dataset in datasets {
+        let title = if several { dataset.name.clone() } else { title.clone() };
+        let table = import::store(&mut transaction, &title, dataset, srid).await?;
+        let registration =
+            Registration { title: &title, parent_id, editable: true, table: Some(table.reference()) };
+        ids.push(publish::register(&mut transaction, registration).await?);
+        audit::record(&mut *transaction, principal.username(), "layer.import", &title).await?;
+    }
     transaction.commit().await?;
-    created(&state, &principal, id).await
+
+    let mut layers = Vec::with_capacity(ids.len());
+    for id in ids {
+        layers.push(record::find(&state.pool, &principal, id).await?.into_layer(&principal));
+    }
+    Ok((StatusCode::CREATED, Json(layers)))
 }
 
 async fn created(state: &AppState, principal: &Principal, id: i64) -> Result<(StatusCode, Json<Layer>)> {

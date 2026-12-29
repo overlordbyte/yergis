@@ -1,10 +1,15 @@
-//! ArcGIS REST `FeatureServer` mosligi: metama'lumot va `query` amali.
+//! ArcGIS REST `FeatureServer` mosligi: metama'lumot, `query` va tahrirlash.
 //!
 //! Har bir `YerGIS` qatlami bitta `0` qatlamli alohida servis bo'lib ko'rinadi.
+
+mod edit;
+mod geometry;
+mod token;
 
 use axum::{
     Form, Json, Router,
     extract::{Path, State, rejection::FormRejection},
+    http::HeaderMap,
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -12,12 +17,14 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use yergis_core::{Feature, Field, FieldType, GeometryKind};
 
+use self::geometry::{Area, parse_area, parse_srid, to_esri};
+use super::base_url;
 use crate::{
-    auth::Principal,
+    auth::{Principal, policy::Access},
     error::{Error, Result},
     features::{
         filter::Filter,
-        store::{self, BoundingBox, MAX_PAGE, Selection},
+        store::{self, MAX_PAGE, Selection},
     },
     layers::{
         LayerRecord, VectorSource,
@@ -31,6 +38,9 @@ const VERSION: f64 = 10.91;
 /// Esri 3857 ni shu raqam bilan ataydi.
 const ESRI_WEB_MERCATOR: i32 = 102_100;
 const PAGE_SIZE: i64 = 2_000;
+/// Bazada chegara yo'q, Esri mijozlari esa son kutadi.
+const MAX_TEXT_LENGTH: u32 = 65_535;
+const TOKEN_REQUIRED: u16 = 499;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -39,7 +49,10 @@ pub fn routes() -> Router<AppState> {
         .route("/services/{name}/FeatureServer", get(service).post(service))
         .route("/services/{name}/FeatureServer/0", get(layer).post(layer))
         .route("/services/{name}/FeatureServer/0/query", get(query).post(query))
+        .merge(edit::routes())
 }
+
+pub use token::{routes as token_routes, unwrap_token};
 
 /// ArcGIS mijozlari xatoni 200 javob ichidagi `error` obyektidan o'qiydi.
 struct EsriError(Error);
@@ -53,17 +66,32 @@ impl<E: Into<Error>> From<E> for EsriError {
 impl IntoResponse for EsriError {
     fn into_response(self) -> Response {
         let (status, message) = self.0.status_and_message();
-        Json(json!({ "error": { "code": status.as_u16(), "message": message, "details": [] } }))
-            .into_response()
+        // 499 kelganda ArcGIS login oynasini ochadi, 401 ni esa oddiy xato deb biladi.
+        let code = if matches!(self.0, Error::Unauthorized) { TOKEN_REQUIRED } else { status.as_u16() };
+        Json(json!({ "error": { "code": code, "message": message, "details": [] } })).into_response()
     }
 }
 
 type EsriResult = Result<Json<Value>, EsriError>;
 
-async fn info() -> Json<Value> {
-    Json(
-        json!({ "currentVersion": VERSION, "fullVersion": "10.9.1", "authInfo": { "isTokenBasedSecurity": false } }),
-    )
+async fn info(headers: HeaderMap) -> Json<Value> {
+    Json(json!({
+        "currentVersion": VERSION,
+        "fullVersion": "10.9.1",
+        "authInfo": {
+            "isTokenBasedSecurity": true,
+            "tokenServicesUrl": format!("{}/arcgis/tokens/generateToken", base_url(&headers)),
+        },
+    }))
+}
+
+/// Mehmonga "topilmadi" o'rniga login so'raladi: aks holda ArcGIS yopiq qatlam uchun kirishni taklif qilmaydi.
+/// Javob qatlam bor-yo'qligiga bog'liq emas, demak u haqida ma'lumot ham bermaydi.
+async fn find_service(state: &AppState, principal: &Principal, name: &str) -> Result<LayerRecord> {
+    match record::find_by_name(&state.pool, principal, name).await {
+        Err(Error::NotFound) if principal.user().is_none() => Err(Error::Unauthorized),
+        found => found,
+    }
 }
 
 async fn services(State(state): State<AppState>, principal: Principal) -> EsriResult {
@@ -81,12 +109,14 @@ async fn service(
     principal: Principal,
     Path(name): Path<String>,
 ) -> EsriResult {
-    let record = record::find_by_name(&state.pool, &principal, &name).await?;
+    let record = find_service(&state, &principal, &name).await?;
     let source = record.source(&state.pool).await?;
     Ok(Json(json!({
         "currentVersion": VERSION,
         "serviceDescription": record.description,
-        "capabilities": "Query",
+        "capabilities": capabilities(&record, &principal),
+        "allowGeometryUpdates": true,
+        "units": "esriDecimalDegrees",
         "maxRecordCount": PAGE_SIZE,
         "supportedQueryFormats": "JSON, geoJSON",
         "spatialReference": spatial_reference(WGS84),
@@ -97,7 +127,7 @@ async fn service(
 }
 
 async fn layer(State(state): State<AppState>, principal: Principal, Path(name): Path<String>) -> EsriResult {
-    let record = record::find_by_name(&state.pool, &principal, &name).await?;
+    let record = find_service(&state, &principal, &name).await?;
     let source = record.source(&state.pool).await?;
     Ok(Json(json!({
         "currentVersion": VERSION,
@@ -110,13 +140,51 @@ async fn layer(State(state): State<AppState>, principal: Principal, Path(name): 
         "displayField": source.fields.first().map_or(&source.id_column, |field| &field.name),
         "fields": esri_fields(&source, &source.fields),
         "extent": envelope(&state, &source).await?,
-        "capabilities": "Query",
+        "capabilities": capabilities(&record, &principal),
+        "allowGeometryUpdates": true,
+        "hasZ": false,
+        "hasM": false,
+        "globalIdField": "",
+        "typeIdField": "",
+        "types": [],
+        "templates": [template(&record, &source)],
+        "supportsRollbackOnFailureParameter": true,
+        "supportsApplyEditsWithGlobalIds": false,
+        "supportsStatistics": false,
+        "supportsAdvancedQueries": false,
         "maxRecordCount": PAGE_SIZE,
         "supportedQueryFormats": "JSON, geoJSON",
-        "advancedQueryCapabilities": { "supportsPagination": true },
+        "advancedQueryCapabilities": {
+            "supportsPagination": true,
+            "supportsStatistics": false,
+            "supportsOrderBy": false,
+            "supportsDistinct": false,
+            "supportsReturningQueryExtent": false,
+        },
         "drawingInfo": { "renderer": renderer(&record, source.kind()) },
         "hasAttachments": false,
     })))
+}
+
+fn capabilities(record: &LayerRecord, principal: &Principal) -> &'static str {
+    if record.access(principal) == Access::Edit { "Query,Create,Update,Delete,Editing" } else { "Query" }
+}
+
+/// ArcGIS Pro yangi obyektni shu andoza asosida yaratadi.
+fn template(record: &LayerRecord, source: &VectorSource) -> Value {
+    let tool = match source.kind() {
+        GeometryKind::Point | GeometryKind::Mixed => "esriFeatureEditToolPoint",
+        GeometryKind::Line => "esriFeatureEditToolLine",
+        GeometryKind::Polygon => "esriFeatureEditToolPolygon",
+    };
+    let attributes: Map<String, Value> =
+        source.fields.iter().map(|field| (field.name.clone(), Value::Null)).collect();
+    json!({
+        "name": record.title,
+        "description": "",
+        "drawingTool": tool,
+        "prototype": { "attributes": attributes },
+    })
 }
 
 #[derive(Deserialize)]
@@ -172,9 +240,15 @@ impl QueryParameters {
                     .collect::<Result<_>>()?,
             ),
         };
+        let (bbox, shape) = match parse_area(&self.geometry, &self.in_sr)? {
+            Some(Area::Envelope(bbox)) => (Some(bbox), None),
+            Some(Area::Shape(shape)) => (None, Some(shape)),
+            None => (None, None),
+        };
         let page = parse_number(&self.result_record_count)?.unwrap_or(PAGE_SIZE);
         Ok(Selection {
-            bbox: parse_geometry(&self.geometry, &self.in_sr)?,
+            bbox,
+            shape,
             filter: if filter.is_empty() { None } else { Some(Filter::parse(filter, &searchable)?) },
             ids,
             // Keyingi sahifa bor-yo'qligini bilish uchun bitta ortiq so'raladi.
@@ -204,7 +278,7 @@ async fn query(
     parameters: Result<Form<QueryParameters>, FormRejection>,
 ) -> EsriResult {
     let Form(parameters) = parameters?;
-    let source = record::find_by_name(&state.pool, &principal, &name).await?.source(&state.pool).await?;
+    let source = find_service(&state, &principal, &name).await?.source(&state.pool).await?;
     let mut selection = parameters.selection(&source)?;
     let geojson = parameters.f.eq_ignore_ascii_case("geojson");
     if geojson {
@@ -264,42 +338,6 @@ fn parse_number(text: &str) -> Result<Option<i64>> {
     }
 }
 
-/// `3857`, `102100` yoki `{"wkid": 102100}`.
-fn parse_srid(text: &str) -> Result<Option<i32>> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Ok(None);
-    }
-    let value: Value =
-        serde_json::from_str(text).map_err(|_| Error::bad_request("koordinata tizimi noto'g'ri"))?;
-    match value.as_i64().or_else(|| value.get("wkid")?.as_i64()) {
-        Some(4326) => Ok(Some(WGS84)),
-        Some(3857 | 102_100 | 102_113 | 900_913) => Ok(Some(WEB_MERCATOR)),
-        _ => Err(Error::bad_request("faqat 4326 va 3857 koordinata tizimlari qo'llanadi")),
-    }
-}
-
-/// To'rtburchak: `xmin,ymin,xmax,ymax` yoki JSON envelope.
-fn parse_geometry(text: &str, in_sr: &str) -> Result<Option<BoundingBox>> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Ok(None);
-    }
-    let srid = parse_srid(in_sr)?;
-    if !text.starts_with('{') {
-        return BoundingBox::parse(text, srid.unwrap_or(WGS84)).map(Some);
-    }
-    let unsupported = || Error::bad_request("geometry sifatida faqat to'rtburchak (envelope) qo'llanadi");
-    let value: Value = serde_json::from_str(text).map_err(|_| unsupported())?;
-    let own_srid = match value.get("spatialReference") {
-        Some(reference) => parse_srid(&reference.to_string())?,
-        None => None,
-    };
-    let corner = |name: &str| value.get(name).and_then(Value::as_f64).ok_or_else(unsupported);
-    let corners = [corner("xmin")?, corner("ymin")?, corner("xmax")?, corner("ymax")?];
-    Ok(Some(BoundingBox { corners, srid: own_srid.or(srid).unwrap_or(WGS84) }))
-}
-
 fn spatial_reference(srid: i32) -> Value {
     if srid == WEB_MERCATOR {
         json!({ "wkid": ESRI_WEB_MERCATOR, "latestWkid": WEB_MERCATOR })
@@ -324,7 +362,8 @@ fn geometry_type(kind: GeometryKind) -> Value {
 }
 
 fn esri_fields(source: &VectorSource, fields: &[Field]) -> Vec<Value> {
-    let id = json!({ "name": source.id_column, "alias": source.id_column, "type": "esriFieldTypeOID" });
+    let id = json!({ "name": source.id_column, "alias": source.id_column, "type": "esriFieldTypeOID",
+        "editable": false, "nullable": false });
     let rest = fields.iter().map(|field| {
         let kind = match field.kind {
             // Esri `Integer` 32 bitli; katta sonlar Double'da yo'qolmaydi.
@@ -333,7 +372,15 @@ fn esri_fields(source: &VectorSource, fields: &[Field]) -> Vec<Value> {
                 "esriFieldTypeString"
             }
         };
-        json!({ "name": field.name, "alias": field.name, "type": kind })
+        let mut description = json!({
+            "name": field.name, "alias": field.name, "type": kind, "nullable": true,
+            // Massiv yoki JSON matn bo'lib ko'rinadi, uni qaytarib yozish ma'lumotni buzardi.
+            "editable": field.kind != FieldType::Other,
+        });
+        if kind == "esriFieldTypeString" {
+            description["length"] = MAX_TEXT_LENGTH.into();
+        }
+        description
     });
     std::iter::once(id).chain(rest).collect()
 }
@@ -373,76 +420,8 @@ fn esri_feature(feature: Feature) -> Value {
             (name, value)
         })
         .collect();
-    match esri_geometry(&feature.geometry) {
+    match to_esri(&feature.geometry) {
         Some(geometry) => json!({ "attributes": attributes, "geometry": geometry }),
         None => json!({ "attributes": attributes }),
-    }
-}
-
-fn esri_geometry(geometry: &Value) -> Option<Value> {
-    let coordinates = geometry.get("coordinates")?;
-    let esri = match geometry.get("type")?.as_str()? {
-        "Point" => json!({ "x": coordinates.get(0)?, "y": coordinates.get(1)? }),
-        "MultiPoint" => json!({ "points": coordinates }),
-        "LineString" => json!({ "paths": [coordinates] }),
-        "MultiLineString" => json!({ "paths": coordinates }),
-        "Polygon" => json!({ "rings": esri_rings(coordinates)? }),
-        "MultiPolygon" => {
-            let rings: Option<Vec<Vec<Value>>> = coordinates.as_array()?.iter().map(esri_rings).collect();
-            json!({ "rings": rings?.concat() })
-        }
-        _ => return None,
-    };
-    Some(esri)
-}
-
-/// Esri tashqi halqani soat yo'nalishida, teshiklarni teskari yo'nalishda kutadi.
-fn esri_rings(polygon: &Value) -> Option<Vec<Value>> {
-    polygon
-        .as_array()?
-        .iter()
-        .enumerate()
-        .map(|(index, ring)| {
-            let mut points = ring.as_array()?.clone();
-            let is_outer = index == 0;
-            if is_clockwise(&points)? != is_outer {
-                points.reverse();
-            }
-            Some(Value::Array(points))
-        })
-        .collect()
-}
-
-fn is_clockwise(ring: &[Value]) -> Option<bool> {
-    let mut doubled_area = 0.0;
-    for pair in ring.windows(2) {
-        let (x1, y1) = (pair[0].get(0)?.as_f64()?, pair[0].get(1)?.as_f64()?);
-        let (x2, y2) = (pair[1].get(0)?.as_f64()?, pair[1].get(1)?.as_f64()?);
-        doubled_area += (x2 - x1) * (y2 + y1);
-    }
-    Some(doubled_area > 0.0)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rings_follow_esri_orientation() {
-        let outer = json!([[0, 0], [4, 0], [4, 4], [0, 4], [0, 0]]);
-        let hole = json!([[1, 1], [2, 1], [2, 2], [1, 2], [1, 1]]);
-        let geometry = json!({ "type": "Polygon", "coordinates": [outer, hole] });
-        let rings = esri_geometry(&geometry).map(|value| value["rings"].clone());
-        let expected = json!([[[0, 0], [0, 4], [4, 4], [4, 0], [0, 0]], hole]);
-        assert_eq!(rings, Some(expected));
-    }
-
-    #[test]
-    fn envelopes_and_references_are_parsed() {
-        let text = r#"{"xmin":1,"ymin":2,"xmax":3,"ymax":4,"spatialReference":{"wkid":102100}}"#;
-        let expected = BoundingBox { corners: [1.0, 2.0, 3.0, 4.0], srid: WEB_MERCATOR };
-        assert_eq!(parse_geometry(text, "").ok().flatten(), Some(expected));
-        assert!(parse_geometry(r#"{"rings":[]}"#, "").is_err());
-        assert!(parse_srid("28412").is_err());
     }
 }

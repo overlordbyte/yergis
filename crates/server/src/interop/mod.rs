@@ -1,27 +1,33 @@
-//! Boshqa GIS dasturlar uchun mos API'lar. Faqat o'qish; begona saytlardan ham ochiq.
+//! Boshqa GIS dasturlar uchun mos API'lar; begona saytlardan ham ochiq.
 
 mod arcgis;
 mod ogc;
+mod wms;
 
 use axum::{
     Router,
     http::{HeaderMap, Method, header},
+    middleware::from_fn_with_state,
+    routing::get,
 };
 use tower_http::cors::{Any, CorsLayer};
 
 use crate::state::AppState;
 
-pub fn routes() -> Router<AppState> {
-    // Cookie'ga ruxsat berilmaydi, shuning uchun begona sayt faqat ochiq qatlamlarni o'qiydi.
+pub fn routes(state: &AppState) -> Router<AppState> {
+    // Cookie'ga ruxsat berilmaydi, shuning uchun begona sayt tokensiz faqat ochiq qatlamlarni o'qiydi.
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods([Method::GET, Method::POST])
         .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
+    let arcgis = arcgis::routes().layer(from_fn_with_state(state.clone(), arcgis::unwrap_token));
     Router::new()
         .nest("/ogc", ogc::routes())
         // GDAL va QGIS manzilni oxirgi chiziqcha bilan ham so'raydi.
-        .route("/ogc/", axum::routing::get(ogc::landing))
-        .nest("/arcgis/rest", arcgis::routes())
+        .route("/ogc/", get(ogc::landing))
+        .nest("/arcgis/rest", arcgis)
+        .nest("/arcgis/tokens", arcgis::token_routes())
+        .route("/wms", get(wms::handle))
         .layer(cors)
 }
 

@@ -13,7 +13,7 @@ use crate::{
 };
 
 const COOKIE_NAME: &str = "yergis_session";
-const LIFETIME_SECONDS: i64 = 12 * 60 * 60;
+pub const LIFETIME_SECONDS: i64 = 12 * 60 * 60;
 
 /// So'rov egasi: tizimga kirgan foydalanuvchi yoki mehmon.
 pub struct Principal(Option<SignedIn>);

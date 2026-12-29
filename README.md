@@ -10,12 +10,12 @@ bitta Rust binarida.
 ## Imkoniyatlar
 
 - **Xarita:** qatlamlar daraxti, nuqta, chiziq va poligon chizish, shaklni nuqtalaridan surish, atributlar jadvali va filtr
-- **Qatlamlar:** PostGIS jadvalini nashr qilish, GeoJSON import, bo'sh qatlam yaratish, guruhlar, rang va masshtab
+- **Qatlamlar:** PostGIS jadvalini nashr qilish, Shapefile, GeoPackage va GeoJSON import, bo'sh qatlam yaratish, guruhlar, rang va masshtab
 - **Ruxsatlar:** tayyor va o'zingiz yaratadigan rollar, har bir qatlam uchun ko'rish yoki tahrirlash huquqi, amallar jurnali
 - **Tahlil:** bufer, kesishma, birlashtirish, markaz nuqtalar, qavariq qobiq
-- **Moslik:** ArcGIS REST `FeatureServer` (o'qish), OGC API – Features, XYZ vector tile
+- **Moslik:** ArcGIS REST `FeatureServer` (o'qish va tahrirlash), WMS 1.1.1 va 1.3.0, OGC API – Features, XYZ vector tile
 
-Hozircha yo'q: rastr, 3D sahna, marshrut, WMS/WFS, ArcGIS orqali tahrirlash, bir nechta serverdan iborat klaster.
+Hozircha yo'q: rastr, 3D sahna, marshrut, WFS, bir nechta serverdan iborat klaster.
 
 ## Ishga tushirish
 
@@ -49,20 +49,34 @@ DATABASE_URL=postgres://foydalanuvchi:parol@localhost/yergis ./target/release/ye
 | `YERGIS_SECURE_COOKIE` | `false` | HTTPS ortida `true` qiling |
 | `YERGIS_TILE_CACHE_MB` | `256` | Tile kesh hajmi |
 | `YERGIS_TILE_CACHE_TTL` | `60` | Baza chetdan o'zgarsa, kesh yangilanadigan muddat, soniya |
+| `YERGIS_MAX_UPLOAD_MB` | `256` | Import qilinadigan faylning eng katta hajmi |
 | `YERGIS_BASEMAP_URL` | OpenStreetMap | Raster asos xarita (`{z}/{x}/{y}`); bo'sh qiymat o'chiradi |
 | `YERGIS_MAX_CONNECTIONS` | `20` | Baza ulanishlari soni |
 
 OpenStreetMap'ning ochiq tile serveri katta yuklama uchun emas. Production'da o'z asos xaritangizni ulang.
+
+## Import
+
+- **Shapefile:** `.shp`, `.dbf`, `.prj` va bo'lsa `.cpg` fayllarini bitta zip'ga joylang. Zip'da bir nechta Shapefile bo'lishi mumkin.
+- **GeoPackage:** har bir qatlami alohida qatlam bo'lib, bitta guruhga tushadi.
+- **Koordinata tizimi** fayldan olinadi: WGS 84, Web Mercator, UTM va SK-42 (Gauss–Kryuger) nomidan taniladi. Boshqa
+  tizimlar uchun SRID raqamini kiriting. Ma'lumot WGS 84 da saqlanadi, balandlik (Z) saqlanmaydi.
+- **Kirill matni:** kodirovka `.cpg` yoki `.dbf` dan olinadi, ko'rsatilmagan bo'lsa UTF-8 yoki CP1251 deb aniqlanadi.
 
 ## Boshqa dasturlardan ulanish
 
 | Dastur | Manzil |
 |---|---|
 | QGIS, GDAL (OGC API – Features) | `http://server/ogc` |
-| QGIS, ArcGIS (FeatureServer) | `http://server/arcgis/rest/services/<qatlam>/FeatureServer` |
+| ArcGIS Pro, QGIS (FeatureServer) | `http://server/arcgis/rest/services/<qatlam>/FeatureServer` |
+| WMS | `http://server/wms` |
 | Vector tile | `http://server/tiles/<qatlam>/{z}/{x}/{y}.pbf` |
 
-Ochiq bo'lmagan qatlamlar uchun `Authorization: Bearer <token>` sarlavhasi kerak; tokenni `POST /api/auth/login` qaytaradi.
+ArcGIS Pro'da **Add ArcGIS Server** orqali `http://server/arcgis/rest/services` ni qo'shing va YerGIS login-paroli bilan kiring.
+Tahrirlash uchun qatlam sozlamasida tahrirga ruxsat yoqilgan, rolda esa "Obyektlarni tahrirlash" imkoniyati bo'lishi kerak.
+Parol tarmoqdan o'tadi, shuning uchun production'da faqat HTTPS ishlating.
+
+Boshqa dasturlarda ochiq bo'lmagan qatlamlar uchun `Authorization: Bearer <token>` sarlavhasi kerak; tokenni `POST /api/auth/login` qaytaradi.
 
 ## Filtr
 

@@ -17,9 +17,9 @@ pub async fn post<T: DeserializeOwned>(path: &str, body: &impl Serialize) -> Res
     json(send_json(Request::post(&url(path)), body).await?).await
 }
 
-/// Tayyor JSON matnini yuboradi (fayldan import uchun).
-pub async fn post_text<T: DeserializeOwned>(path: &str, body: String) -> Result<T> {
-    let request = Request::post(&url(path)).header("Content-Type", "application/json").body(body);
+/// Faylni so'rov tanasida, xotiraga o'qimasdan yuboradi.
+pub async fn post_file<T: DeserializeOwned>(path: &str, file: web_sys::File) -> Result<T> {
+    let request = Request::post(&url(path)).header("Content-Type", "application/octet-stream").body(file);
     let request = request.map_err(|error| error.to_string())?;
     json(check(request.send().await.map_err(|_| OFFLINE.to_owned())?).await?).await
 }

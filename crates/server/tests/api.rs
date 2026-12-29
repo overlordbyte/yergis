@@ -59,7 +59,11 @@ impl Server {
             }
             None => Body::empty(),
         };
-        let response = self.router.clone().oneshot(request.body(body).unwrap()).await.unwrap();
+        self.send(request.body(body).unwrap()).await
+    }
+
+    async fn send(&self, request: Request<Body>) -> Reply {
+        let response = self.router.clone().oneshot(request).await.unwrap();
         let status = response.status();
         Reply { status, body: response.into_body().collect().await.unwrap().to_bytes().to_vec() }
     }
@@ -99,7 +103,22 @@ impl Server {
         ]});
         let reply = self.post(admin, "/api/layers/import?title=Shaharlar", data).await;
         assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.json());
-        reply.json()
+        reply.json()[0].clone()
+    }
+
+    async fn upload(&self, token: &str, query: &str, file: &[u8]) -> Reply {
+        let request = Request::post(format!("/api/layers/import?{query}"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::from(file.to_vec()));
+        self.send(request.unwrap()).await
+    }
+
+    /// ArcGIS mijozi kabi: forma va uning ichidagi token.
+    async fn form(&self, uri: &str, fields: &[(&str, &str)]) -> Value {
+        let request = Request::post(uri)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(serde_urlencoded::to_string(fields).unwrap()));
+        self.send(request.unwrap()).await.json()
     }
 
     async fn set_visibility(&self, admin: &str, layer: &Value, visibility: &str) {
@@ -162,6 +181,9 @@ async fn restricted_layers_are_hidden_everywhere(pool: PgPool) {
         format!("/api/layers/{id}/schema"),
         format!("/tiles/{name}/0/0/0"),
         format!("/ogc/collections/{name}/items"),
+        format!(
+            "/wms?request=GetMap&version=1.1.1&layers={name}&srs=EPSG:3857&bbox=0,0,9,9&width=9&height=9"
+        ),
     ];
     for token in ["", &viewer] {
         assert_eq!(server.get(token, "/api/layers").await.json(), json!([]));
@@ -170,7 +192,7 @@ async fn restricted_layers_are_hidden_everywhere(pool: PgPool) {
         }
         let esri =
             server.get(token, &format!("/arcgis/rest/services/{name}/FeatureServer/0/query?where=1=1")).await;
-        assert_eq!(esri.json()["error"]["code"], 404);
+        assert_eq!(esri.json()["error"]["code"], if token.is_empty() { 499 } else { 404 });
     }
 
     let grants = json!([{ "role_id": VIEWER_ROLE, "can_edit": false }]);
@@ -433,4 +455,177 @@ async fn arcgis_clients_can_query(pool: PgPool) {
     assert_eq!(page["features"].as_array().unwrap().len(), 1);
     let count = server.get("", &format!("{base}/query?where=1%3D1&returnCountOnly=true")).await.json();
     assert_eq!(count["count"], 2);
+}
+
+const SHAPEFILE: &[u8] = include_bytes!("data/uchastkalar.zip");
+const GEOPACKAGE: &[u8] = include_bytes!("data/tuman.gpkg");
+
+#[sqlx::test(migrations = false)]
+async fn shapefiles_are_imported(pool: PgPool) {
+    let server = Server::start(pool).await;
+    let admin = server.admin().await;
+    let reply = server.upload(&admin, "title=Uchastkalar", SHAPEFILE).await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.json());
+    let layers = reply.json();
+    let uri = format!("/api/layers/{}/features", layers[0]["id"]);
+    let features = server.get(&admin, &uri).await.json()["features"].clone();
+    // CP1251 matn, 20 xonali raqam va sana buzilmasligi kerak.
+    let expected = json!({ "NOMI": "Чилонзор", "KADASTR": "10010203040506070809", "MAYDON": 12.5, "SANA": "2026-12-29" });
+    assert_eq!(features[0]["properties"], expected);
+    assert_eq!(features.as_array().unwrap().len(), 2);
+    // SK-42, 12-zona: teshikli poligon va ikki qismli shakl.
+    let rings = &features[0]["geometry"]["coordinates"][0];
+    assert_eq!(rings.as_array().unwrap().len(), 2);
+    let x = rings[0][0][0].as_f64().unwrap();
+    assert!((x - 69.2).abs() < 0.01, "{x}");
+    assert_eq!(features[1]["geometry"]["coordinates"].as_array().unwrap().len(), 2);
+}
+
+#[sqlx::test(migrations = false)]
+async fn geopackages_become_a_group(pool: PgPool) {
+    let server = Server::start(pool).await;
+    let admin = server.admin().await;
+    let reply = server.upload(&admin, "title=Tuman", GEOPACKAGE).await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.json());
+    let layers = reply.json();
+    let titles: Vec<_> = layers.as_array().unwrap().iter().map(|layer| &layer["title"]).collect();
+    assert_eq!(titles, ["nuqtalar", "yollar"]);
+    let tree = server.get(&admin, "/api/layers").await.json();
+    let group = tree.as_array().unwrap().iter().find(|layer| layer["title"] == "Tuman").unwrap();
+    assert!(layers.as_array().unwrap().iter().all(|layer| layer["parent_id"] == group["id"]));
+
+    let uri = format!("/api/layers/{}/features", layers[0]["id"]);
+    let feature = server.get(&admin, &uri).await.json()["features"][0].clone();
+    assert_eq!(feature["properties"], json!({ "nomi": "Bekat", "soni": 7, "faol": true, "narx": 1.5 }));
+    let x = feature["geometry"]["coordinates"][0].as_f64().unwrap();
+    assert!((x - 69.0).abs() < 1e-6, "{x}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn broken_uploads_leave_nothing_behind(pool: PgPool) {
+    let server = Server::start(pool).await;
+    let admin = server.admin().await;
+    let cases: [(&str, &[u8]); 6] = [
+        ("title=A", b"salom"),
+        ("title=B", b"PK\x03\x04buzuq"),
+        ("title=C", &SHAPEFILE[..SHAPEFILE.len() / 2]),
+        ("title=D", &GEOPACKAGE[..5000]),
+        ("title=E&srid=999999", SHAPEFILE),
+        ("title=F", br#"{"type":"FeatureCollection","features":[]}"#),
+    ];
+    for (query, file) in cases {
+        let reply = server.upload(&admin, query, file).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{query}: {}", reply.json());
+    }
+    let tables: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_tables WHERE schemaname = 'gis'")
+        .fetch_one(&server.pool)
+        .await
+        .unwrap();
+    assert_eq!(tables, 0);
+}
+
+#[sqlx::test(migrations = false)]
+async fn arcgis_clients_can_edit(pool: PgPool) {
+    let server = Server::start(pool).await;
+    let admin = server.admin().await;
+    server.cities(&admin).await;
+    let base = "/arcgis/rest/services/shaharlar/FeatureServer/0";
+    let login = [("username", "admin"), ("password", ADMIN_PASSWORD), ("f", "json")];
+    let token =
+        server.form("/arcgis/tokens/generateToken", &login).await["token"].as_str().unwrap().to_owned();
+    let info = server.get("", &format!("{base}?f=json&token={token}")).await.json();
+    assert_eq!(info["capabilities"], "Query,Create,Update,Delete,Editing");
+
+    let adds = json!([{
+        "geometry": { "x": 7_707_761.0, "y": 5_054_000.0, "spatialReference": { "wkid": 102_100 } },
+        "attributes": { "fid": null, "nomi": "Yangi", "aholi": 5.0, "Shape__Area": 1 }
+    }]);
+    let updates = json!([{ "attributes": { "fid": 1, "aholi": 3_100_000.0 } }]);
+    let fields = [
+        ("token", token.as_str()),
+        ("adds", &adds.to_string()),
+        ("updates", &updates.to_string()),
+        ("deletes", "2"),
+    ];
+    let body = server.form(&format!("{base}/applyEdits"), &fields).await;
+    let success = |key: &str| body[key][0]["success"] == true;
+    assert!(success("addResults") && success("updateResults") && success("deleteResults"), "{body}");
+
+    let query = format!("{base}/query?where=1%3D1&outFields=*&token={token}");
+    let features = server.get("", &query).await.json()["features"].clone();
+    assert_eq!(features[0]["attributes"], json!({ "nomi": "Toshkent", "aholi": 3_100_000, "fid": 1 }));
+    assert_eq!(features[1]["attributes"]["nomi"], "Yangi");
+    assert!((features[1]["geometry"]["x"].as_f64().unwrap() - 69.24).abs() < 0.001);
+    assert_eq!(features.as_array().unwrap().len(), 2);
+}
+
+#[sqlx::test(migrations = false)]
+async fn failed_arcgis_edits_roll_back(pool: PgPool) {
+    let server = Server::start(pool).await;
+    let admin = server.admin().await;
+    let layer = server.cities(&admin).await;
+    server.set_visibility(&admin, &layer, "public").await;
+    let uri = "/arcgis/rest/services/shaharlar/FeatureServer/0/deleteFeatures";
+
+    assert_eq!(server.form(uri, &[("objectIds", "1")]).await["error"]["code"], 499);
+    assert_eq!(server.form(uri, &[("objectIds", "1"), ("token", "eskirgan")]).await["error"]["code"], 498);
+    let viewer = server.user(&admin, "kuzatuvchi", VIEWER_ROLE).await;
+    assert_eq!(server.form(uri, &[("objectIds", "1"), ("token", &viewer)]).await["error"]["code"], 403);
+
+    let body = server.form(uri, &[("objectIds", "1,999"), ("token", &admin)]).await;
+    assert_eq!(body["deleteResults"][0]["error"]["code"], 1003);
+    let count = format!("/api/layers/{}/features", layer["id"]);
+    assert_eq!(server.get("", &count).await.json()["numberMatched"], 2);
+
+    let partial = [("objectIds", "1,999"), ("token", &admin), ("rollbackOnFailure", "false")];
+    let body = server.form(uri, &partial).await;
+    assert_eq!(body["deleteResults"][0]["success"], true);
+    assert_eq!(body["deleteResults"][1]["success"], false);
+    assert_eq!(server.get("", &count).await.json()["numberMatched"], 1);
+}
+
+/// Cookie bilan kelgan begona forma tahrir qila olmasligi kerak.
+#[sqlx::test(migrations = false)]
+async fn arcgis_edits_ignore_cookies(pool: PgPool) {
+    let server = Server::start(pool).await;
+    let admin = server.admin().await;
+    let layer = server.cities(&admin).await;
+    server.set_visibility(&admin, &layer, "public").await;
+    let request = Request::post("/arcgis/rest/services/shaharlar/FeatureServer/0/deleteFeatures")
+        .header(header::COOKIE, format!("yergis_session={admin}"))
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("objectIds=1"));
+    assert_eq!(server.send(request.unwrap()).await.json()["error"]["code"], 499);
+}
+
+#[sqlx::test(migrations = false)]
+async fn wms_draws_and_identifies_features(pool: PgPool) {
+    let server = Server::start(pool).await;
+    let admin = server.admin().await;
+    let layer = server.cities(&admin).await;
+    server.set_visibility(&admin, &layer, "public").await;
+    let view = "layers=shaharlar&crs=EPSG:4326&bbox=41.26,69.19,41.36,69.29&width=100&height=100";
+
+    let png = server
+        .get("", &format!("/wms?service=WMS&version=1.3.0&REQUEST=GetMap&{view}&transparent=TRUE"))
+        .await;
+    assert_eq!(png.status, StatusCode::OK);
+    let image = tiny_skia::Pixmap::decode_png(&png.body).unwrap();
+    let alpha = |x, y| image.pixel(x, y).unwrap().alpha();
+    assert!(alpha(50, 50) > 0, "Toshkent rasm markazida chizilishi kerak");
+    assert_eq!(alpha(5, 5), 0);
+
+    let info = format!(
+        "/wms?version=1.3.0&request=GetFeatureInfo&{view}&query_layers=shaharlar&info_format=application/json"
+    );
+    let hit = server.get("", &format!("{info}&i=51&j=49")).await.json();
+    assert_eq!(hit["features"][0]["properties"]["nomi"], "Toshkent");
+    let miss = server.get("", &format!("{info}&i=5&j=5")).await.json();
+    assert_eq!(miss["features"], json!([]));
+
+    let huge = view.replace("width=100", "width=90000");
+    assert_eq!(
+        server.get("", &format!("/wms?version=1.3.0&request=GetMap&{huge}")).await.status,
+        StatusCode::BAD_REQUEST
+    );
 }

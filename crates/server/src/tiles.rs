@@ -18,12 +18,8 @@ use yergis_core::FieldType;
 use crate::{
     auth::Principal,
     error::{Error, Result},
-    features::store,
-    layers::{
-        LayerRecord, VectorSource,
-        publish::{WEB_MERCATOR, WGS84},
-        record,
-    },
+    extent::{ExtentCache, SearchBox, shared_error},
+    layers::{LayerRecord, VectorSource, record},
     sql::ident,
     state::AppState,
 };
@@ -32,6 +28,8 @@ const MAX_ZOOM: u8 = 24;
 const MAX_FEATURES: i64 = 50_000;
 const EXTENT: i32 = 4096;
 const BUFFER: i32 = 128;
+/// `BUFFER` ning tile o'lchamiga nisbati.
+const MARGIN: f64 = BUFFER as f64 / EXTENT as f64;
 const WEB_MERCATOR_HALF: f64 = PI * 6_378_137.0;
 const MIME: &str = "application/vnd.mapbox-vector-tile";
 
@@ -79,15 +77,8 @@ struct CachedTile {
     etag: Arc<str>,
 }
 
-/// Web Mercator'dagi qatlam qamrovi; `None` – qatlam bo'sh.
-type Extent = Option<[f64; 4]>;
-
 #[derive(Clone)]
-pub struct TileCache {
-    tiles: Cache<CacheKey, CachedTile>,
-    /// Kalit: qatlam va uning versiyasi.
-    extents: Cache<(i64, i64), Extent>,
-}
+pub struct TileCache(Cache<CacheKey, CachedTile>);
 
 impl TileCache {
     pub fn new(megabytes: u64, ttl_seconds: u64) -> Self {
@@ -98,16 +89,22 @@ impl TileCache {
             .weigher(|_, tile: &CachedTile| u32::try_from(tile.body.len() + 128).unwrap_or(u32::MAX))
             .time_to_live(ttl)
             .build();
-        Self { tiles, extents: Cache::builder().max_capacity(10_000).time_to_live(ttl).build() }
+        Self(tiles)
     }
 
     /// Bir tile'ni bir vaqtda ko'p mijoz so'rasa ham, baza bir marta ishlaydi.
-    async fn get(&self, pool: &PgPool, layer: &LayerRecord, tile: TileId) -> Result<CachedTile> {
+    async fn get(
+        &self,
+        extents: &ExtentCache,
+        pool: &PgPool,
+        layer: &LayerRecord,
+        tile: TileId,
+    ) -> Result<CachedTile> {
         let key = CacheKey { layer_id: layer.id, version: layer.version, tile };
-        self.tiles
+        self.0
             .try_get_with(key, async {
                 let source = layer.source(pool).await?;
-                let body = match self.search_box(pool, layer, &source, tile).await? {
+                let body = match extents.search_box(pool, layer, &source, tile.bounds(MARGIN)).await? {
                     Some(search_box) => render(pool, &source, tile, search_box).await?,
                     None => Vec::new(),
                 };
@@ -117,44 +114,6 @@ impl TileCache {
             .await
             .map_err(shared_error)
     }
-
-    /// Indeks bo'yicha qidiriladigan to'rtburchak; `None` – tile'da obyekt bo'lishi mumkin emas.
-    ///
-    /// UTM kabi mahalliy tizimlar faqat o'z hududida ishlaydi: butun dunyo yoki uzoq tile
-    /// chegarasini ularga o'girib bo'lmaydi. Shuning uchun u avval qatlam qamroviga qirqiladi.
-    async fn search_box(
-        &self,
-        pool: &PgPool,
-        layer: &LayerRecord,
-        source: &VectorSource,
-        tile: TileId,
-    ) -> Result<Option<[f64; 4]>> {
-        let bounds = tile.bounds(f64::from(BUFFER) / f64::from(EXTENT));
-        if matches!(source.srid, WGS84 | WEB_MERCATOR) {
-            return Ok(Some(bounds));
-        }
-        let extent = self
-            .extents
-            .try_get_with((layer.id, layer.version), store::extent(pool, source, WEB_MERCATOR))
-            .await
-            .map_err(shared_error)?;
-        Ok(extent.and_then(|extent| intersect(bounds, extent)))
-    }
-}
-
-/// Kesh xatoni kutayotgan hamma so'rovga `Arc` ichida beradi.
-fn shared_error(error: Arc<Error>) -> Error {
-    let (status, message) = error.status_and_message();
-    if status == StatusCode::NOT_FOUND { Error::NotFound } else { Error::Internal(message) }
-}
-
-/// Qamrovga bir metr zaxira qo'shiladi: o'girishdagi yaxlitlash chetdagi obyektni yo'qotmasin.
-fn intersect(tile: [f64; 4], extent: [f64; 4]) -> Option<[f64; 4]> {
-    let west = tile[0].max(extent[0] - 1.0);
-    let south = tile[1].max(extent[1] - 1.0);
-    let east = tile[2].min(extent[2] + 1.0);
-    let north = tile[3].min(extent[3] + 1.0);
-    (west < east && south < north).then_some([west, south, east, north])
 }
 
 async fn tile(
@@ -166,7 +125,7 @@ async fn tile(
     let tile = TileId::parse(&z, &x, &y).ok_or_else(|| Error::bad_request("tile manzili noto'g'ri"))?;
     // Ruxsat har safar tekshiriladi: kesh faqat tile tanasini saqlaydi.
     let layer = record::find_by_name(&state.pool, &principal, &name).await?;
-    let cached = state.tiles.get(&state.pool, &layer, tile).await?;
+    let cached = state.tiles.get(&state.extents, &state.pool, &layer, tile).await?;
 
     let caching = [(header::CACHE_CONTROL, "private, no-cache"), (header::ETAG, cached.etag.as_ref())];
     if headers.get(header::IF_NONE_MATCH).is_some_and(|known| known.as_bytes() == cached.etag.as_bytes()) {
@@ -178,7 +137,12 @@ async fn tile(
     Ok((caching, [(header::CONTENT_TYPE, MIME)], cached.body).into_response())
 }
 
-async fn render(pool: &PgPool, source: &VectorSource, tile: TileId, search_box: [f64; 4]) -> Result<Vec<u8>> {
+async fn render(
+    pool: &PgPool,
+    source: &VectorSource,
+    tile: TileId,
+    search_box: SearchBox,
+) -> Result<Vec<u8>> {
     let columns: String = source
         .fields
         .iter()
@@ -199,20 +163,18 @@ async fn render(pool: &PgPool, source: &VectorSource, tile: TileId, search_box: 
                        ST_MakeEnvelope($1, $2, $3, $4, 3857)::box2d, {EXTENT}, {BUFFER}, true) AS __geom,
                    {id}::bigint AS __id{columns}
             FROM {table} t
-            WHERE {geom} && ST_Transform(ST_Segmentize(ST_MakeEnvelope($5, $6, $7, $8, 3857), {segment}), {srid})
+            WHERE {search}
             LIMIT {MAX_FEATURES})
-         SELECT coalesce(ST_AsMVT(__features, $9, {EXTENT}, '__geom', '__id'), '')
+         SELECT coalesce(ST_AsMVT(__features, $10, {EXTENT}, '__geom', '__id'), '')
          FROM __features WHERE __geom IS NOT NULL",
         geom = source.geom_sql(),
         id = source.id_sql(),
         table = source.table_sql(),
-        srid = source.srid,
-        // Mahalliy tizimda to'rtburchak qirrasi egri chiziqqa aylanadi, oraliq nuqtalar shuni hisobga oladi.
-        segment = (search_box[2] - search_box[0]).max(search_box[3] - search_box[1]) / 16.0,
+        search = SearchBox::sql(source, 5),
     );
     let mut query = sqlx::query_scalar(&sql);
-    for corner in tile.bounds(0.0).into_iter().chain(search_box) {
-        query = query.bind(corner);
+    for number in tile.bounds(0.0).into_iter().chain(search_box.parameters()) {
+        query = query.bind(number);
     }
     Ok(query.bind(&source.layer_name).fetch_one(pool).await?)
 }

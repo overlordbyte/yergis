@@ -80,7 +80,7 @@ async fn create(
     let source = record::find_editable(&state.pool, &principal, id).await?;
     let Json(input) = body?;
     let mut transaction = state.pool.begin().await?;
-    let feature_id = store::insert(&mut transaction, &source, input).await?;
+    let feature_id = store::insert(&mut transaction, &source, input.into()).await?;
     let target = format!("{}/{feature_id}", source.layer_name);
     audit::record(&mut *transaction, principal.username(), "feature.create", &target).await?;
     transaction.commit().await?;
@@ -96,7 +96,7 @@ async fn update(
     let source = record::find_editable(&state.pool, &principal, id).await?;
     let Json(input) = body?;
     let mut transaction = state.pool.begin().await?;
-    store::update(&mut transaction, &source, feature_id, input).await?;
+    store::update(&mut transaction, &source, feature_id, input.into()).await?;
     let target = format!("{}/{feature_id}", source.layer_name);
     audit::record(&mut *transaction, principal.username(), "feature.update", &target).await?;
     transaction.commit().await?;

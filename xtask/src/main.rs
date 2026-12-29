@@ -44,6 +44,8 @@ fn build_web() -> Result<()> {
         .input_path(target.join(WASM_TARGET).join(WASM_PROFILE).join("yergis_web.wasm"))
         .web(true)?
         .typescript(false)
+        .remove_name_section(true)
+        .remove_producers_section(true)
         .generate(&dist)?;
     println!("frontend tayyor: {}", dist.display());
     Ok(())

@@ -30,6 +30,10 @@ pub struct Config {
     #[arg(long, env = "YERGIS_TILE_CACHE_TTL", default_value_t = 60)]
     pub tile_cache_ttl: u64,
 
+    /// Import qilinadigan faylning eng katta hajmi, megabayt
+    #[arg(long, env = "YERGIS_MAX_UPLOAD_MB", default_value_t = 256)]
+    pub max_upload_mb: usize,
+
     /// Asos xarita shabloni; bo'sh qiymat uni o'chiradi
     #[arg(
         long,
