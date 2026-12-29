@@ -1,5 +1,5 @@
 use leptos::{ev::SubmitEvent, prelude::*};
-use yergis_core::Credentials;
+use yergis_core::{Credentials, PasswordChange};
 
 use crate::{api, state::App, ui::TextField};
 
@@ -42,6 +42,42 @@ pub fn LoginDialog() -> impl IntoView {
                 <div class="actions">
                     <button type="submit" class="primary" disabled=busy>"Kirish"</button>
                     <button type="button" on:click=move |_| app.login_open.set(false)>"Bekor qilish"</button>
+                </div>
+            </form>
+        </div>
+    }
+}
+
+#[component]
+pub fn PasswordDialog(open: RwSignal<bool>) -> impl IntoView {
+    let app = App::get();
+    let current = RwSignal::new(String::new());
+    let new = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<String>);
+    let submit = move |event: SubmitEvent| {
+        event.prevent_default();
+        app.run(async move {
+            let change = PasswordChange { current: current.get_untracked(), new: new.get_untracked() };
+            match api::post_unit("/auth/password", &change).await {
+                Ok(()) => {
+                    open.set(false);
+                    app.notify("Parol almashtirildi");
+                }
+                Err(message) => error.set(Some(message)),
+            }
+            Ok(())
+        });
+    };
+    view! {
+        <div class="overlay" on:keydown=move |event| if event.key() == "Escape" { open.set(false) }>
+            <form class="dialog" role="dialog" aria-label="Parolni almashtirish" on:submit=submit>
+                <h2>"Parolni almashtirish"</h2>
+                <TextField label="Hozirgi parol" value=current kind="password" autocomplete="current-password"/>
+                <TextField label="Yangi parol (kamida 10 belgi)" value=new kind="password" autocomplete="new-password"/>
+                {move || error.get().map(|text| view! { <p class="error" role="alert">{text}</p> })}
+                <div class="actions">
+                    <button type="submit" class="primary">"Almashtirish"</button>
+                    <button type="button" on:click=move |_| open.set(false)>"Bekor qilish"</button>
                 </div>
             </form>
         </div>

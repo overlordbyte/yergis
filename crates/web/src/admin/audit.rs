@@ -33,6 +33,7 @@ pub fn AuditSection() -> impl IntoView {
 fn action_label(action: &str) -> String {
     let label = match action {
         "login" => "Tizimga kirdi",
+        "user.password" => "Parolini almashtirdi",
         "user.create" => "Foydalanuvchi qo'shdi",
         "user.update" => "Foydalanuvchini o'zgartirdi",
         "role.create" => "Rol qo'shdi",

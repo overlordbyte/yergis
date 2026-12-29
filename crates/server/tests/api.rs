@@ -44,7 +44,7 @@ impl Server {
         let pool = db::connect((*pool.connect_options()).clone(), 5).await.unwrap();
         db::prepare(&pool, Some(ADMIN_PASSWORD)).await.unwrap();
         let config = Arguments::parse_from(["test", "--database-url", "unused"]).config;
-        Self { router: router(AppState::new(pool.clone(), config)), pool }
+        Self { router: router(AppState::new(pool.clone(), config).unwrap()), pool }
     }
 
     async fn call(&self, token: &str, method: Method, uri: &str, body: Option<Value>) -> Reply {
@@ -628,4 +628,64 @@ async fn wms_draws_and_identifies_features(pool: PgPool) {
         server.get("", &format!("/wms?version=1.3.0&request=GetMap&{huge}")).await.status,
         StatusCode::BAD_REQUEST
     );
+}
+
+#[sqlx::test(migrations = false)]
+async fn stale_edits_are_refused_and_history_restores(pool: PgPool) {
+    let server = Server::start(pool).await;
+    let admin = server.admin().await;
+    let layer = server.cities(&admin).await;
+    let base = format!("/api/layers/{}", layer["id"]);
+    let item = format!("{base}/features/1");
+    let original = server.get(&admin, &item).await.json();
+    let edit =
+        |aholi: i64, revision: &Value| json!({ "properties": { "aholi": aholi }, "revision": revision });
+
+    let first = server.call(&admin, Method::PUT, &item, Some(edit(1, &original["revision"]))).await;
+    assert_eq!(first.status, StatusCode::OK);
+    // Ikkinchi foydalanuvchi hali eski holatni ko'rib turibdi.
+    let stale = server.call(&admin, Method::PUT, &item, Some(edit(2, &original["revision"]))).await;
+    assert_eq!(stale.status, StatusCode::CONFLICT);
+    let stale_delete = format!("{item}?revision={}", original["revision"].as_str().unwrap());
+    assert_eq!(server.call(&admin, Method::DELETE, &stale_delete, None).await.status, StatusCode::CONFLICT);
+    assert_eq!(server.call(&admin, Method::DELETE, &item, None).await.status, StatusCode::NO_CONTENT);
+
+    let deleted = server.get(&admin, &format!("{base}/history")).await.json();
+    assert_eq!(deleted[0]["properties"], json!({ "nomi": "Toshkent", "aholi": 1 }));
+    let undelete = format!("{base}/history/{}/restore", deleted[0]["id"]);
+    let restored = server.post(&admin, &undelete, Value::Null).await.json();
+    assert_eq!((&restored["id"], &restored["geometry"]), (&original["id"], &original["geometry"]));
+
+    let entries = server.get(&admin, &format!("{base}/history?feature_id=1")).await.json();
+    let actions: Vec<_> =
+        entries.as_array().unwrap().iter().map(|entry| entry["action"].as_str().unwrap()).collect();
+    assert_eq!(actions, ["create", "delete", "update"]);
+    let undo = format!("{base}/history/{}/restore", entries[2]["id"]);
+    let undone = server.post(&admin, &undo, Value::Null).await.json();
+    assert_eq!(undone["properties"], original["properties"]);
+    assert_eq!(undone["revision"], original["revision"]);
+
+    let viewer = server.user(&admin, "kuzatuvchi", VIEWER_ROLE).await;
+    server.set_visibility(&admin, &layer, "public").await;
+    assert_eq!(server.get(&viewer, &format!("{base}/history")).await.status, StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test(migrations = false)]
+async fn users_change_their_own_password(pool: PgPool) {
+    let server = Server::start(pool).await;
+    let admin = server.admin().await;
+    let session = server.user(&admin, "muharrir", EDITOR_ROLE).await;
+    let other = server.login("muharrir", USER_PASSWORD).await;
+    let change = |current: &str| json!({ "current": current, "new": "yangi-parol-456" });
+    assert_eq!(
+        server.post(&session, "/api/auth/password", change("xato")).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        server.post(&session, "/api/auth/password", change(USER_PASSWORD)).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(server.get(&session, "/api/auth/me").await.json()["username"], "muharrir");
+    assert_eq!(server.get(&other, "/api/auth/me").await.json(), Value::Null);
+    server.login("muharrir", "yangi-parol-456").await;
 }

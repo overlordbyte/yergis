@@ -56,7 +56,23 @@ pub struct ErrorBody {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClientConfig {
     pub version: String,
-    /// Raster asos xarita shabloni; `None` bo'lsa, asos xarita ko'rsatilmaydi.
-    pub basemap_url: Option<String>,
-    pub basemap_attribution: String,
+    /// `None` bo'lsa, asos xarita ko'rsatilmaydi.
+    pub basemap: Option<Basemap>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Basemap {
+    pub kind: BasemapKind,
+    /// `{z}/{x}/{y}` shabloni.
+    pub url: String,
+    pub attribution: String,
+    pub max_zoom: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BasemapKind {
+    Raster,
+    /// OpenMapTiles sxemasidagi vector tile.
+    Vector,
 }

@@ -215,6 +215,9 @@ pub struct Feature {
     pub id: Option<i64>,
     pub geometry: Value,
     pub properties: serde_json::Map<String, Value>,
+    /// Faqat bitta obyekt so'ralganda beriladi; tahrirda qaytarib yuboriladi.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
 }
 
 /// GeoJSON kiritish: `geometry` berilmasa, tahrirda eski geometriya saqlanadi.
@@ -223,6 +226,38 @@ pub struct Feature {
 pub struct FeatureInput {
     pub geometry: Option<Value>,
     pub properties: serde_json::Map<String, Value>,
+    /// Berilsa va obyekt shu orada o'zgargan bo'lsa, server 409 qaytaradi.
+    pub revision: Option<String>,
+}
+
+text_enum! {
+    HistoryAction {
+        Create => "create",
+        Update => "update",
+        Delete => "delete",
+    }
+}
+
+impl HistoryAction {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Create => "Yaratildi",
+            Self::Update => "O'zgartirildi",
+            Self::Delete => "O'chirildi",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub id: i64,
+    pub feature_id: i64,
+    pub at: String,
+    pub username: Option<String>,
+    pub action: HistoryAction,
+    /// Amaldan oldingi atributlar; yaratishda yo'q.
+    pub properties: Option<serde_json::Map<String, Value>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

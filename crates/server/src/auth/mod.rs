@@ -12,7 +12,7 @@ use axum::{
     response::{AppendHeaders, IntoResponse},
     routing::{get, post},
 };
-use yergis_core::{Credentials, Profile};
+use yergis_core::{Credentials, PasswordChange, Profile};
 
 pub use session::{LIFETIME_SECONDS, Principal};
 
@@ -29,6 +29,7 @@ pub fn routes() -> Router<AppState> {
         .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
         .route("/auth/me", get(me))
+        .route("/auth/password", post(change_password))
 }
 
 async fn login(
@@ -77,4 +78,39 @@ async fn logout(State(state): State<AppState>, principal: Principal) -> Result<i
 /// Kirmagan foydalanuvchi uchun `null`.
 async fn me(principal: Principal) -> Json<Option<Profile>> {
     Json(principal.user().map(|user| user.profile.clone()))
+}
+
+/// O'z parolini almashtirish. Joriy sessiyadan tashqari hammasi yopiladi.
+async fn change_password(
+    State(state): State<AppState>,
+    principal: Principal,
+    body: Result<Json<PasswordChange>, JsonRejection>,
+) -> Result<Json<()>> {
+    let user = principal.user().ok_or(Error::Unauthorized)?;
+    let Json(change) = body?;
+    password::check_strength(&change.new)?;
+    let username = &user.profile.username;
+    let hash: String = sqlx::query_scalar("SELECT password_hash FROM yergis.users WHERE username = $1")
+        .bind(username)
+        .fetch_one(&state.pool)
+        .await?;
+    if !password::verify(change.current, Some(hash)).await? {
+        return Err(Error::bad_request("hozirgi parol noto'g'ri"));
+    }
+    let hash = password::hash(change.new).await?;
+    let mut transaction = state.pool.begin().await?;
+    let user_id: i64 =
+        sqlx::query_scalar("UPDATE yergis.users SET password_hash = $1 WHERE username = $2 RETURNING id")
+            .bind(hash)
+            .bind(username)
+            .fetch_one(&mut *transaction)
+            .await?;
+    sqlx::query("DELETE FROM yergis.sessions WHERE user_id = $1 AND token_hash <> $2")
+        .bind(user_id)
+        .bind(&user.token_hash)
+        .execute(&mut *transaction)
+        .await?;
+    audit::record(&mut *transaction, Some(username), "user.password", username).await?;
+    transaction.commit().await?;
+    Ok(Json(()))
 }

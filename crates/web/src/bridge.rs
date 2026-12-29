@@ -3,16 +3,11 @@
 use serde::Serialize;
 use serde_json::Value;
 use wasm_bindgen::prelude::*;
-use yergis_core::{GeometryKind, Layer};
+use yergis_core::{Basemap, GeometryKind, Layer};
 
 #[wasm_bindgen(raw_module = "./bridge.js")]
 extern "C" {
-    fn init(
-        container: &str,
-        basemap: Option<&str>,
-        attribution: &str,
-        emit: &Closure<dyn Fn(String, String)>,
-    );
+    fn init(container: &str, basemap: &str, emit: &Closure<dyn Fn(String, String)>);
     #[wasm_bindgen(js_name = setLayers)]
     fn set_layers_json(json: &str);
     #[wasm_bindgen(js_name = highlight)]
@@ -51,18 +46,14 @@ impl MapEvent {
     }
 }
 
-pub fn create_map(
-    container: &str,
-    basemap: Option<&str>,
-    attribution: &str,
-    on_event: impl Fn(MapEvent) + 'static,
-) {
+pub fn create_map(container: &str, basemap: Option<&Basemap>, on_event: impl Fn(MapEvent) + 'static) {
     let emit = Closure::new(move |kind: String, payload: String| {
         if let Some(event) = MapEvent::parse(&kind, &payload) {
             on_event(event);
         }
     });
-    init(container, basemap, attribution, &emit);
+    let basemap = serde_json::to_string(&basemap).unwrap_or_else(|_| "null".into());
+    init(container, &basemap, &emit);
     // Xarita sahifa yopilguncha yashaydi, hodisalar ham.
     emit.forget();
 }

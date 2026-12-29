@@ -48,7 +48,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px;
 .topbar button { background: transparent; border-color: transparent; color: #cfe0e2; }
 .topbar button:hover, .topbar button[aria-pressed="true"] { background: #21495a; color: #fff; }
 .account { margin-left: auto; display: flex; align-items: center; gap: 10px; }
-.account button { border-color: #44687a; }
+.account button:not(.who) { border-color: #44687a; }
 .who small { color: #9fbcc2; margin-left: 6px; }
 
 main { flex: 1; min-height: 0; }
@@ -79,6 +79,12 @@ main { flex: 1; min-height: 0; }
 dl { margin: 0; display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
 dt, dd { margin: 0; padding: 6px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 dt { color: var(--muted); padding-right: 10px; }
+
+.history { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); }
+.history summary { cursor: pointer; font-weight: 600; }
+.history ol { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 12px; }
+.history li { display: grid; gap: 3px; justify-items: start; overflow-wrap: anywhere; }
+.padded { padding: 12px; }
 
 .attributes { grid-column: 2 / 4; height: 38vh; display: flex; flex-direction: column; background: var(--surface); border-top: 1px solid var(--line); min-width: 0; }
 .attributes header { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }

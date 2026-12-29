@@ -4,7 +4,7 @@ use yergis_core::Capability;
 use crate::{
     admin::AdminPage,
     api, bridge,
-    login::LoginDialog,
+    login::{LoginDialog, PasswordDialog},
     map::MapPage,
     state::{self, Page},
 };
@@ -26,6 +26,7 @@ pub fn App() -> impl IntoView {
             app.reload_session().await
         });
     };
+    let password_open = RwSignal::new(false);
     let is_admin = move || app.can(Capability::ManageLayers) || app.can(Capability::ManageUsers);
     let tab = move |page, label| {
         view! {
@@ -43,7 +44,9 @@ pub fn App() -> impl IntoView {
             <div class="account">
                 {move || match app.profile.get() {
                     Some(profile) => view! {
-                        <span class="who">{profile.username} <small>{profile.role_name}</small></span>
+                        <button class="who" title="Parolni almashtirish" on:click=move |_| password_open.set(true)>
+                            {profile.username} <small>{profile.role_name}</small>
+                        </button>
                         <button on:click=logout>"Chiqish"</button>
                     }.into_any(),
                     None => view! {
@@ -58,6 +61,7 @@ pub fn App() -> impl IntoView {
             <Show when=move || app.page.get() == Page::Admin && is_admin()><AdminPage/></Show>
         </main>
         <Show when=move || app.login_open.get()><LoginDialog/></Show>
+        <Show when=move || password_open.get()><PasswordDialog open=password_open/></Show>
         <div class="toasts" role="status">
             {move || app.toast.get().map(|toast| view! {
                 <p class="toast" class:is-error=toast.is_error>{toast.text}</p>

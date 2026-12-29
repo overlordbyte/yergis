@@ -1,7 +1,7 @@
 //! Obyektlar ustidagi SQL amallari.
 
 use serde_json::{Map, Value};
-use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, types::Json};
+use sqlx::{PgPool, Postgres, QueryBuilder, types::Json};
 use yergis_core::{Feature, FeatureInput, FieldType, LayerSchema};
 
 use super::filter::Filter;
@@ -10,7 +10,6 @@ use crate::{
     layers::{
         VectorSource,
         publish::{WEB_MERCATOR, WGS84, sql_type},
-        record::bump_version,
     },
     sql::ident,
 };
@@ -128,7 +127,7 @@ fn push_bbox(query: &mut QueryBuilder<'_, Postgres>, source: &VectorSource, bbox
 }
 
 /// `properties` obyektini yasaydigan ifoda.
-fn properties_sql(source: &VectorSource) -> String {
+pub fn properties_sql(source: &VectorSource) -> String {
     let columns: Vec<String> =
         source.fields.iter().map(|field| format!("t.{}", ident(&field.name))).collect();
     format!("(SELECT to_jsonb(p) FROM (SELECT {}) p)", columns.join(", "))
@@ -156,6 +155,7 @@ pub async fn select(pool: &PgPool, source: &VectorSource, selection: &Selection)
             id: Some(id),
             geometry: geometry.unwrap_or(Value::Null),
             properties: properties.0,
+            revision: None,
         })
         .collect();
     Ok(features)
@@ -177,7 +177,18 @@ pub async fn select_ids(pool: &PgPool, source: &VectorSource, selection: &Select
 
 pub async fn find(pool: &PgPool, source: &VectorSource, id: i64) -> Result<Feature> {
     let selection = Selection { ids: Some(vec![id]), limit: 1, ..Selection::default() };
-    select(pool, source, &selection).await?.pop().ok_or(Error::NotFound)
+    let mut feature = select(pool, source, &selection).await?.pop().ok_or(Error::NotFound)?;
+    feature.revision =
+        sqlx::query_scalar(&format!("{} WHERE {} = $1", revision_sql(source), source.id_sql()))
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(feature)
+}
+
+/// Yozuvning mazmunidan hisoblangan belgi: begona jadvallarda versiya ustuni bo'lmaydi.
+pub fn revision_sql(source: &VectorSource) -> String {
+    format!("SELECT md5(t::text) FROM {} t", source.table_sql())
 }
 
 /// Berilgan SRID'dagi qamrov; bo'sh qatlamda `None`.
@@ -201,132 +212,6 @@ pub async fn describe(pool: &PgPool, source: VectorSource) -> Result<LayerSchema
     let feature_count = count(pool, &source, &Selection::default()).await?;
     let extent = extent(pool, &source, WGS84).await?;
     Ok(LayerSchema { fields: source.fields, feature_count, extent })
-}
-
-pub async fn insert(connection: &mut PgConnection, source: &VectorSource, input: Edit) -> Result<i64> {
-    let Shape { geojson, srid } = input.geometry.ok_or_else(|| Error::bad_request("geometriya kerak"))?;
-    validate_geometry(connection, source, &geojson).await?;
-    let columns = known_columns(source, &input.properties)?;
-    let names: String = columns.iter().map(|name| format!("{name}, ")).collect();
-    let values: String = columns.iter().map(|name| format!("r.{name}, ")).collect();
-    let table = source.table_sql();
-    let id = sqlx::query_scalar(&format!(
-        "INSERT INTO {table} ({names}{geom})
-         SELECT {values}{geometry} FROM jsonb_populate_record(NULL::{table}, $1) r
-         RETURNING {id}::bigint",
-        geom = ident(&source.geom_column),
-        geometry = geometry_sql(source, "$2", srid),
-        id = ident(&source.id_column),
-    ))
-    .bind(Json(input.properties))
-    .bind(geojson)
-    .fetch_one(&mut *connection)
-    .await?;
-    bump_version(connection, source.layer_id).await?;
-    Ok(id)
-}
-
-/// Faqat yuborilgan xossalarni o'zgartiradi.
-pub async fn update(
-    connection: &mut PgConnection,
-    source: &VectorSource,
-    id: i64,
-    input: Edit,
-) -> Result<()> {
-    let mut assignments: Vec<String> =
-        known_columns(source, &input.properties)?.iter().map(|name| format!("{name} = r.{name}")).collect();
-    if let Some(Shape { geojson, srid }) = &input.geometry {
-        validate_geometry(connection, source, geojson).await?;
-        assignments.push(format!(
-            "{} = {}",
-            ident(&source.geom_column),
-            geometry_sql(source, "g.geometry", *srid)
-        ));
-    }
-    if assignments.is_empty() {
-        return Err(Error::bad_request("o'zgartirish uchun qiymat yo'q"));
-    }
-    let table = source.table_sql();
-    let changed = sqlx::query(&format!(
-        "UPDATE {table} t SET {assignments}
-         FROM jsonb_populate_record(NULL::{table}, $1) r, (SELECT $2::jsonb AS geometry) g
-         WHERE {id} = $3",
-        assignments = assignments.join(", "),
-        id = source.id_sql(),
-    ))
-    .bind(Json(input.properties))
-    .bind(input.geometry.map(|shape| shape.geojson))
-    .bind(id)
-    .execute(&mut *connection)
-    .await?;
-    if changed.rows_affected() == 0 {
-        return Err(Error::NotFound);
-    }
-    bump_version(connection, source.layer_id).await
-}
-
-pub async fn delete(connection: &mut PgConnection, source: &VectorSource, id: i64) -> Result<()> {
-    let deleted =
-        sqlx::query(&format!("DELETE FROM {} t WHERE {} = $1", source.table_sql(), source.id_sql()))
-            .bind(id)
-            .execute(&mut *connection)
-            .await?;
-    if deleted.rows_affected() == 0 {
-        return Err(Error::NotFound);
-    }
-    bump_version(connection, source.layer_id).await
-}
-
-fn known_columns(source: &VectorSource, properties: &Map<String, Value>) -> Result<Vec<String>> {
-    properties
-        .keys()
-        .map(|name| match source.field(name) {
-            Some(field) => Ok(ident(&field.name)),
-            None => Err(Error::BadRequest(format!("`{name}` ustuni yo'q"))),
-        })
-        .collect()
-}
-
-/// `GeoJSON` parametrini qatlam tizimi va turiga o'giradigan ifoda.
-fn geometry_sql(source: &VectorSource, input: &str, srid: i32) -> String {
-    let geometry =
-        format!("ST_Transform(ST_SetSRID(ST_GeomFromGeoJSON({input}::jsonb), {srid}), {})", source.srid);
-    if source.geometry_type.to_ascii_uppercase().starts_with("MULTI") {
-        format!("ST_Multi({geometry})")
-    } else {
-        geometry
-    }
-}
-
-/// O'zini kesib o'tgan poligon kabi buzuq shakllarni bazaga o'tkazmaydi.
-async fn validate_geometry(
-    connection: &mut PgConnection,
-    source: &VectorSource,
-    geometry: &Value,
-) -> Result<()> {
-    let kind = geometry.get("type").and_then(Value::as_str).unwrap_or_default();
-    let expected = source.geometry_type.to_ascii_uppercase();
-    let given = kind.to_ascii_uppercase();
-    if expected != "GEOMETRY" && given != expected && format!("MULTI{given}") != expected {
-        return Err(Error::BadRequest(format!("bu qatlam {expected} turini kutadi, kelgani: {kind}")));
-    }
-    let reason: Option<String> = sqlx::query_scalar(
-        "SELECT CASE WHEN ST_IsEmpty(g) THEN 'bo''sh geometriya'
-                     WHEN NOT ST_IsValid(g) THEN ST_IsValidReason(g) END
-         FROM (SELECT ST_GeomFromGeoJSON($1::jsonb) AS g) s",
-    )
-    .bind(geometry)
-    .fetch_one(connection)
-    .await
-    .map_err(|error| match error {
-        // PostGIS GeoJSON xatolarini umumiy XX000 kodi bilan qaytaradi.
-        sqlx::Error::Database(cause) => Error::BadRequest(format!("GeoJSON noto'g'ri: {}", cause.message())),
-        other => other.into(),
-    })?;
-    match reason {
-        Some(reason) => Err(Error::BadRequest(format!("geometriya yaroqsiz: {reason}"))),
-        None => Ok(()),
-    }
 }
 
 /// Qatlam ustunini yangi jadval turiga o'giradigan ifoda (`SELECT` uchun).

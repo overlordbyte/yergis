@@ -7,15 +7,14 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use sqlx::{Acquire, PgConnection};
+use sqlx::Acquire;
 use yergis_core::FieldType;
 
 use super::{EsriResult, find_service, geometry::from_esri};
 use crate::{
-    admin::audit,
     auth::Principal,
     error::{Error, Result},
-    features::store::{self, Edit},
+    features::{store::Edit, writer::Writer},
     layers::{VectorSource, publish::WGS84, record},
     state::AppState,
 };
@@ -59,16 +58,6 @@ enum Change {
     Add(Value),
     Update(Value),
     Delete(i64),
-}
-
-impl Change {
-    const fn action(&self) -> &'static str {
-        match self {
-            Self::Add(_) => "feature.create",
-            Self::Update(_) => "feature.update",
-            Self::Delete(_) => "feature.delete",
-        }
-    }
 }
 
 /// Amal natijasi: obyekt raqami (ma'lum bo'lsa) va xato.
@@ -214,16 +203,14 @@ async fn apply(
     for change in changes {
         // Ichki tranzaksiya (SAVEPOINT): bitta xato qolgan amallarni buzmaydi.
         let mut savepoint = transaction.begin().await?;
-        let action = change.action();
         let known_id = match &change {
             Change::Add(_) => None,
             Change::Update(feature) => object_id(&source, feature),
             Change::Delete(id) => Some(*id),
         };
-        match change_feature(&mut savepoint, &source, change).await {
+        let writer = Writer { connection: &mut savepoint, source: &source, username: principal.username() };
+        match change_feature(writer, change).await {
             Ok(id) => {
-                let target = format!("{}/{id}", source.layer_name);
-                audit::record(&mut *savepoint, principal.username(), action, &target).await?;
                 savepoint.commit().await?;
                 outcomes.push(Outcome { id: Some(id), error: None });
             }
@@ -252,16 +239,17 @@ async fn apply(
     })
 }
 
-async fn change_feature(connection: &mut PgConnection, source: &VectorSource, change: Change) -> Result<i64> {
+async fn change_feature(mut writer: Writer<'_>, change: Change) -> Result<i64> {
+    let source = writer.source;
     match change {
-        Change::Add(feature) => store::insert(connection, source, edit(source, &feature)?).await,
+        Change::Add(feature) => writer.insert(edit(source, &feature)?).await,
         Change::Update(feature) => {
             let id = object_id(source, &feature)
                 .ok_or_else(|| Error::BadRequest(format!("`{}` atributi kerak", source.id_column)))?;
-            store::update(connection, source, id, edit(source, &feature)?).await?;
+            writer.update(id, edit(source, &feature)?, None).await?;
             Ok(id)
         }
-        Change::Delete(id) => store::delete(connection, source, id).await.map(|()| id),
+        Change::Delete(id) => writer.delete(id, None).await.map(|()| id),
     }
 }
 

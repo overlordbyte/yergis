@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::{net::SocketAddr, path::PathBuf};
 
 use clap::Args;
 
@@ -34,7 +34,11 @@ pub struct Config {
     #[arg(long, env = "YERGIS_MAX_UPLOAD_MB", default_value_t = 256)]
     pub max_upload_mb: usize,
 
-    /// Asos xarita shabloni; bo'sh qiymat uni o'chiradi
+    /// O'z asos xaritangiz: MBTiles fayli (Planetiler natijasi yoki raster). `basemap_url` o'rniga ishlatiladi
+    #[arg(long, env = "YERGIS_BASEMAP_FILE")]
+    pub basemap_file: Option<PathBuf>,
+
+    /// Tashqi raster asos xarita shabloni; bo'sh qiymat uni o'chiradi
     #[arg(
         long,
         env = "YERGIS_BASEMAP_URL",

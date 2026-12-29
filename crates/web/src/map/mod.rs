@@ -1,6 +1,7 @@
 //! Xarita sahifasi: qatlamlar daraxti, chizish, obyekt paneli va atributlar jadvali.
 
 mod editor;
+mod history;
 mod table;
 mod tree;
 
@@ -28,6 +29,7 @@ pub struct Selection {
     pub id: Option<i64>,
     pub properties: Map<String, Value>,
     pub geometry: Value,
+    pub revision: Option<String>,
     pub editing: bool,
     /// Shakl xaritada tahrirga ochilganmi.
     pub reshaping: bool,
@@ -85,6 +87,7 @@ impl MapState {
                 id: feature.id,
                 properties: feature.properties,
                 geometry: feature.geometry,
+                revision: feature.revision,
                 editing: false,
                 reshaping: false,
             }));
@@ -117,6 +120,7 @@ impl MapState {
                 id: None,
                 properties: Map::new(),
                 geometry: Value::Null,
+                revision: None,
                 editing: true,
                 reshaping: true,
             }));
@@ -142,7 +146,7 @@ impl MapState {
         self.app.run(async move {
             let layer_id = selection.layer.id;
             let path = format!("/layers/{layer_id}/features");
-            let input = FeatureInput { geometry, properties };
+            let input = FeatureInput { geometry, properties, revision: selection.revision };
             let saved: Feature = match selection.id {
                 Some(id) => api::put(&format!("{path}/{id}"), &input).await?,
                 None => api::post(&path, &input).await?,
@@ -157,12 +161,31 @@ impl MapState {
     }
 
     pub fn delete(self) {
-        let Some(Selection { layer, id: Some(id), .. }) = self.selection.get_untracked() else { return };
+        let Some(Selection { layer, id: Some(id), revision, .. }) = self.selection.get_untracked() else {
+            return;
+        };
         self.app.run(async move {
-            api::delete(&format!("/layers/{}/features/{id}", layer.id)).await?;
+            let revision = revision.unwrap_or_default();
+            api::delete(&format!("/layers/{}/features/{id}?revision={revision}", layer.id)).await?;
             self.close();
             self.app.notify("O'chirildi");
             self.app.reload_layers().await
+        });
+    }
+}
+
+impl MapState {
+    /// Tarixdagi holatni tiklab, obyektni xaritada ko'rsatadi.
+    pub fn restore(self, layer_id: i64, entry_id: i64) {
+        self.app.run(async move {
+            let path = format!("/layers/{layer_id}/history/{entry_id}/restore");
+            let feature: Feature = api::post(&path, &()).await?;
+            self.app.reload_layers().await?;
+            self.app.notify("Tiklandi");
+            if let Some(id) = feature.id {
+                self.select(layer_id, id, true);
+            }
+            Ok(())
         });
     }
 }
@@ -207,7 +230,7 @@ pub fn MapPage() -> impl IntoView {
             MapEvent::Click(None) => map.close(),
             MapEvent::Drawn => map.finish_drawing(),
         };
-        bridge::create_map(CONTAINER, config.basemap_url.as_deref(), &config.basemap_attribution, on_event);
+        bridge::create_map(CONTAINER, config.basemap.as_ref(), on_event);
         created.set(true);
         Ok(())
     });

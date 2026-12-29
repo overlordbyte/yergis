@@ -13,9 +13,9 @@ use yergis_core::{Feature, FeatureCollection, FeatureInput};
 use super::{
     filter::Filter,
     store::{self, BoundingBox, Selection},
+    writer::Writer,
 };
 use crate::{
-    admin::audit,
     auth::Principal,
     error::Result,
     layers::{publish::WGS84, record},
@@ -80,9 +80,8 @@ async fn create(
     let source = record::find_editable(&state.pool, &principal, id).await?;
     let Json(input) = body?;
     let mut transaction = state.pool.begin().await?;
-    let feature_id = store::insert(&mut transaction, &source, input.into()).await?;
-    let target = format!("{}/{feature_id}", source.layer_name);
-    audit::record(&mut *transaction, principal.username(), "feature.create", &target).await?;
+    let mut writer = Writer { connection: &mut transaction, source: &source, username: principal.username() };
+    let feature_id = writer.insert(input.into()).await?;
     transaction.commit().await?;
     Ok((StatusCode::CREATED, Json(store::find(&state.pool, &source, feature_id).await?)))
 }
@@ -94,25 +93,31 @@ async fn update(
     body: Result<Json<FeatureInput>, JsonRejection>,
 ) -> Result<Json<Feature>> {
     let source = record::find_editable(&state.pool, &principal, id).await?;
-    let Json(input) = body?;
+    let Json(mut input) = body?;
+    let revision = input.revision.take();
     let mut transaction = state.pool.begin().await?;
-    store::update(&mut transaction, &source, feature_id, input.into()).await?;
-    let target = format!("{}/{feature_id}", source.layer_name);
-    audit::record(&mut *transaction, principal.username(), "feature.update", &target).await?;
+    let mut writer = Writer { connection: &mut transaction, source: &source, username: principal.username() };
+    writer.update(feature_id, input.into(), revision.as_deref()).await?;
     transaction.commit().await?;
     Ok(Json(store::find(&state.pool, &source, feature_id).await?))
+}
+
+#[derive(Deserialize)]
+struct DeleteQuery {
+    revision: Option<String>,
 }
 
 async fn delete(
     State(state): State<AppState>,
     principal: Principal,
     Path((id, feature_id)): Path<(i64, i64)>,
+    query: Result<Query<DeleteQuery>, QueryRejection>,
 ) -> Result<StatusCode> {
     let source = record::find_editable(&state.pool, &principal, id).await?;
+    let Query(DeleteQuery { revision }) = query?;
     let mut transaction = state.pool.begin().await?;
-    store::delete(&mut transaction, &source, feature_id).await?;
-    let target = format!("{}/{feature_id}", source.layer_name);
-    audit::record(&mut *transaction, principal.username(), "feature.delete", &target).await?;
+    let mut writer = Writer { connection: &mut transaction, source: &source, username: principal.username() };
+    writer.delete(feature_id, revision.as_deref()).await?;
     transaction.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

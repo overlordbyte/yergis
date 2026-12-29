@@ -1,7 +1,7 @@
 use leptos::{ev::SubmitEvent, prelude::*};
 use yergis_core::{FeatureCollection, Field, LayerSchema};
 
-use super::{MapState, editor::display};
+use super::{MapState, editor::display, history::DeletedFeatures};
 use crate::{api, state::App};
 
 const PAGE_SIZE: usize = 100;
@@ -11,6 +11,7 @@ pub fn AttributeTable() -> impl IntoView {
     let app = App::get();
     let map: MapState = expect_context();
     let draft = RwSignal::new(String::new());
+    let deleted = RwSignal::new(false);
     let filter = RwSignal::new(String::new());
     let offset = RwSignal::new(0_usize);
     let data = RwSignal::new(None::<(Vec<Field>, FeatureCollection)>);
@@ -23,6 +24,7 @@ pub fn AttributeTable() -> impl IntoView {
         draft.set(String::new());
         filter.set(String::new());
         offset.set(0);
+        deleted.set(false);
     });
     Effect::new(move || {
         let Some((id, _)) = source.get() else { return };
@@ -64,6 +66,7 @@ pub fn AttributeTable() -> impl IntoView {
     // `view!` ichidagi `>=` teg oxiri deb o'qiladi, shuning uchun shartlar tashqarida.
     let is_first = move || offset.get() == 0;
     let is_last = move || offset.get() + PAGE_SIZE >= total();
+    let rows = move || data.get().map(|(fields, page)| view! { <Rows fields page layer_id/> });
     view! {
         <section class="attributes">
             <header>
@@ -78,10 +81,17 @@ pub fn AttributeTable() -> impl IntoView {
                     on:click=move |_| offset.update(|offset| *offset = offset.saturating_sub(PAGE_SIZE))>"Oldingi"</button>
                 <button disabled=is_last
                     on:click=move |_| offset.update(|offset| *offset += PAGE_SIZE)>"Keyingi"</button>
+                <Show when=move || map.active_layer().is_some_and(|layer| layer.can_edit)>
+                    <button aria-pressed=move || deleted.get().to_string()
+                        on:click=move |_| deleted.update(|deleted| *deleted = !*deleted)>"O'chirilganlar"</button>
+                </Show>
                 <button class="icon" aria-label="Jadvalni yopish" on:click=move |_| map.table_open.set(false)>"✕"</button>
             </header>
             <div class="scroll">
-                {move || data.get().map(|(fields, page)| view! { <Rows fields page layer_id/> })}
+                {move || match layer_id.get().filter(|_| deleted.get()) {
+                    Some(layer_id) => view! { <DeletedFeatures layer_id/> }.into_any(),
+                    None => rows().into_any(),
+                }}
             </div>
         </section>
     }

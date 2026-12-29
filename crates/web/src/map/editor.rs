@@ -2,7 +2,7 @@ use leptos::{ev::SubmitEvent, prelude::*};
 use serde_json::{Map, Value};
 use yergis_core::{Field, FieldType};
 
-use super::{MapState, Selection};
+use super::{MapState, Selection, history::FeatureHistory};
 use crate::{
     state::App,
     ui::{ConfirmButton, SelectField, TextField},
@@ -45,6 +45,10 @@ fn Details(selection: Selection) -> impl IntoView {
             view! { <dt>{field.name.clone()}</dt> <dd>{value}</dd> }
         })
         .collect_view();
+    let history = selection.id.filter(|_| selection.layer.can_edit).map(|feature_id| {
+        let (layer_id, current) = (selection.layer.id, selection.properties.clone());
+        view! { <FeatureHistory layer_id feature_id current/> }
+    });
     view! {
         <dl>{rows}</dl>
         <Show when=move || selection.layer.can_edit>
@@ -53,6 +57,7 @@ fn Details(selection: Selection) -> impl IntoView {
                 <ConfirmButton label="O'chirish" confirm="Rostdan o'chirilsinmi?" on_confirm=move || map.delete()/>
             </div>
         </Show>
+        {history}
     }
 }
 

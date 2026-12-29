@@ -1,4 +1,6 @@
 // MapLibre va Terra Draw bilan ishlaydigan yupqa qatlam. Mantiq Rust tomonda: src/bridge.rs.
+import { mapStyle } from "./basemap.js";
+
 /* global maplibregl, terraDraw, terraDrawMaplibreGlAdapter */
 
 const HIGHLIGHT = "yergis-highlight";
@@ -13,16 +15,10 @@ let ready = false;
 let layers = [];
 let pendingLayers = null;
 
-export function init(container, basemapUrl, attribution, emit) {
-  const sources = {};
-  const styleLayers = [{ id: "background", type: "background", paint: { "background-color": "#e6ebea" } }];
-  if (basemapUrl) {
-    sources.basemap = { type: "raster", tiles: [basemapUrl], tileSize: 256, maxzoom: 19, attribution };
-    styleLayers.push({ id: "basemap", type: "raster", source: "basemap" });
-  }
+export function init(container, basemap, emit) {
   map = new maplibregl.Map({
     container,
-    style: { version: 8, sources, layers: styleLayers },
+    style: mapStyle(JSON.parse(basemap)),
     center: [64.5, 41.4],
     zoom: 5,
     maxZoom: 22,

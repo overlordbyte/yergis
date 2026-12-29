@@ -88,6 +88,12 @@ pub struct Credentials {
     pub password: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PasswordChange {
+    pub current: String,
+    pub new: String,
+}
+
 /// Joriy foydalanuvchi.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Profile {

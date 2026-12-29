@@ -6,7 +6,7 @@ use axum::{
     Router,
     body::Bytes,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -34,7 +34,7 @@ const WEB_MERCATOR_HALF: f64 = PI * 6_378_137.0;
 const MIME: &str = "application/vnd.mapbox-vector-tile";
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/tiles/{layer}/{z}/{x}/{y}", get(tile))
+    Router::new().route("/tiles/{layer}/{z}/{x}/{y}", get(tile)).route("/basemap/{z}/{x}/{y}", get(basemap))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -135,6 +135,28 @@ async fn tile(
         return Ok((StatusCode::NO_CONTENT, caching).into_response());
     }
     Ok((caching, [(header::CONTENT_TYPE, MIME)], cached.body).into_response())
+}
+
+const GZIP_MAGIC: &[u8] = &[0x1F, 0x8B];
+
+/// Asos xarita hammaga ochiq: u qatlam ma'lumotini saqlamaydi.
+async fn basemap(
+    State(state): State<AppState>,
+    Path((z, x, y)): Path<(String, String, String)>,
+) -> Result<Response> {
+    let archive = state.basemap.as_ref().ok_or(Error::NotFound)?;
+    let TileId { z, x, y } =
+        TileId::parse(&z, &x, &y).ok_or_else(|| Error::bad_request("tile manzili noto'g'ri"))?;
+    let caching = [(header::CACHE_CONTROL, "public, max-age=86400")];
+    let Some(body) = archive.tile(z, x, y).await? else {
+        return Ok((StatusCode::NO_CONTENT, caching).into_response());
+    };
+    let is_compressed = body.starts_with(GZIP_MAGIC);
+    let mut response = (caching, [(header::CONTENT_TYPE, archive.format.mime())], body).into_response();
+    if is_compressed {
+        response.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
+    Ok(response)
 }
 
 async fn render(

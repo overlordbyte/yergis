@@ -7,9 +7,11 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use rust_embed::RustEmbed;
-use yergis_core::ClientConfig;
+use yergis_core::{Basemap, BasemapKind, ClientConfig};
 
-use crate::{error::Error, state::AppState};
+use crate::{error::Error, mbtiles::TileFormat, state::AppState};
+
+const EXTERNAL_MAX_ZOOM: u8 = 19;
 
 #[derive(RustEmbed)]
 #[folder = "../../dist"]
@@ -19,11 +21,20 @@ struct Assets;
 
 pub async fn client_config(State(state): State<AppState>) -> Json<ClientConfig> {
     let config = &state.config;
-    Json(ClientConfig {
-        version: env!("CARGO_PKG_VERSION").into(),
-        basemap_url: Some(config.basemap_url.clone()).filter(|url| !url.is_empty()),
-        basemap_attribution: config.basemap_attribution.clone(),
-    })
+    let own = state.basemap.as_ref().map(|archive| Basemap {
+        kind: if archive.format == TileFormat::Vector { BasemapKind::Vector } else { BasemapKind::Raster },
+        url: "/basemap/{z}/{x}/{y}".into(),
+        attribution: config.basemap_attribution.clone(),
+        max_zoom: archive.max_zoom,
+    });
+    let external = || Basemap {
+        kind: BasemapKind::Raster,
+        url: config.basemap_url.clone(),
+        attribution: config.basemap_attribution.clone(),
+        max_zoom: EXTERNAL_MAX_ZOOM,
+    };
+    let basemap = own.or_else(|| (!config.basemap_url.is_empty()).then(external));
+    Json(ClientConfig { version: env!("CARGO_PKG_VERSION").into(), basemap })
 }
 
 pub async fn asset(method: Method, uri: Uri, headers: HeaderMap) -> Response {

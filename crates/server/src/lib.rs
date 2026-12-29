@@ -10,6 +10,7 @@ mod extent;
 mod features;
 mod interop;
 mod layers;
+mod mbtiles;
 mod rings;
 mod sql;
 mod state;
@@ -44,12 +45,11 @@ pub async fn serve(config: Config) -> Result<()> {
     let pool = db::connect(db::parse_url(&config.database_url)?, config.max_connections).await?;
     db::prepare(&pool, config.admin_password.as_deref()).await?;
 
-    let listener = TcpListener::bind(config.listen).await.map_err(Error::Io)?;
-    tracing::info!("YerGIS ishga tushdi: http://{}", config.listen);
-    axum::serve(listener, router(AppState::new(pool, config)))
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .map_err(Error::Io)
+    let address = config.listen;
+    let state = AppState::new(pool, config)?;
+    let listener = TcpListener::bind(address).await.map_err(Error::Io)?;
+    tracing::info!("YerGIS ishga tushdi: http://{address}");
+    axum::serve(listener, router(state)).with_graceful_shutdown(shutdown_signal()).await.map_err(Error::Io)
 }
 
 /// Barcha yo'llar.

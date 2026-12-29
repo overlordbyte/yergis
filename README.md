@@ -12,6 +12,7 @@ bitta Rust binarida.
 - **Xarita:** qatlamlar daraxti, nuqta, chiziq va poligon chizish, shaklni nuqtalaridan surish, atributlar jadvali va filtr
 - **Qatlamlar:** PostGIS jadvalini nashr qilish, Shapefile, GeoPackage va GeoJSON import, bo'sh qatlam yaratish, guruhlar, rang va masshtab
 - **Ruxsatlar:** tayyor va o'zingiz yaratadigan rollar, har bir qatlam uchun ko'rish yoki tahrirlash huquqi, amallar jurnali
+- **Ishonchlilik:** o'zgarishlar tarixi, o'chirilganni tiklash, bir vaqtda tahrirlashdan himoya
 - **Tahlil:** bufer, kesishma, birlashtirish, markaz nuqtalar, qavariq qobiq
 - **Moslik:** ArcGIS REST `FeatureServer` (o'qish va tahrirlash), WMS 1.1.1 va 1.3.0, OGC API – Features, XYZ vector tile
 
@@ -50,10 +51,19 @@ DATABASE_URL=postgres://foydalanuvchi:parol@localhost/yergis ./target/release/ye
 | `YERGIS_TILE_CACHE_MB` | `256` | Tile kesh hajmi |
 | `YERGIS_TILE_CACHE_TTL` | `60` | Baza chetdan o'zgarsa, kesh yangilanadigan muddat, soniya |
 | `YERGIS_MAX_UPLOAD_MB` | `256` | Import qilinadigan faylning eng katta hajmi |
+| `YERGIS_BASEMAP_FILE` | – | O'z asos xaritangiz (`.mbtiles`) |
 | `YERGIS_BASEMAP_URL` | OpenStreetMap | Raster asos xarita (`{z}/{x}/{y}`); bo'sh qiymat o'chiradi |
 | `YERGIS_MAX_CONNECTIONS` | `20` | Baza ulanishlari soni |
 
-OpenStreetMap'ning ochiq tile serveri katta yuklama uchun emas. Production'da o'z asos xaritangizni ulang.
+### O'z asos xaritangiz
+
+OpenStreetMap'ning ochiq tile serveri katta yuklama uchun emas va internet talab qiladi. O'zingiznikini shunday yasaysiz:
+
+1. [Geofabrik](https://download.geofabrik.de/asia/uzbekistan.html) dan `uzbekistan-latest.osm.pbf` ni oling.
+2. [Planetiler](https://github.com/onthegomap/planetiler) bilan `.mbtiles` faylini yarating.
+3. `YERGIS_BASEMAP_FILE` da shu faylni ko'rsating.
+
+Raster (`png`, `jpg`, `webp`) MBTiles ham ishlaydi.
 
 ## Import
 
