@@ -3,6 +3,7 @@
 
 use serde_json::{Map, Value};
 use sqlx::{PgConnection, types::Json};
+use yergis_core::GeometryKind;
 
 use super::store::{Edit, Shape, properties_sql, revision_sql};
 use crate::{
@@ -163,6 +164,104 @@ impl Writer<'_> {
         Ok(id)
     }
 
+    /// Obyektni chiziq bo'ylab bo'ladi. Eng katta bo'lak asl raqamini saqlaydi, qolganlari uning
+    /// atributlari bilan yangi obyekt bo'ladi. Ko'p qismli shaklning har bir qismi ham alohida ajraladi.
+    pub async fn split(&mut self, id: i64, line: Shape, revision: Option<&str>) -> Result<Vec<i64>> {
+        self.lock(id, revision).await?;
+        let source = self.source;
+        let parts: Vec<Vec<u8>> = sqlx::query_scalar(&format!(
+            "SELECT ST_AsEWKB(part) FROM (
+                SELECT (ST_Dump(ST_Split({geom},
+                    ST_Transform(ST_SetSRID(ST_GeomFromGeoJSON($2::jsonb), {from}), {to})))).geom AS part
+                FROM {table} t WHERE {id} = $1) parts
+             ORDER BY ST_Area(part) DESC, ST_Length(part) DESC",
+            geom = source.geom_sql(),
+            from = line.srid,
+            to = source.srid,
+            table = source.table_sql(),
+            id = source.id_sql(),
+        ))
+        .bind(id)
+        .bind(line.geojson)
+        .fetch_all(&mut *self.connection)
+        .await
+        .map_err(geometry_error)?;
+        let [largest, others @ ..] = parts.as_slice() else { return Err(Error::NotFound) };
+        if others.is_empty() {
+            return Err(Error::bad_request("chiziq obyektni kesib o'tishi kerak"));
+        }
+        self.replace_geometry(id, largest).await?;
+
+        let columns: String = source.fields.iter().map(|field| format!("{}, ", ident(&field.name))).collect();
+        let values: String =
+            source.fields.iter().map(|field| format!("t.{}, ", ident(&field.name))).collect();
+        let copy = format!(
+            "INSERT INTO {table} ({columns}{geom}) SELECT {values}{part} FROM {table} t WHERE {id} = $1
+             RETURNING {id_column}::bigint",
+            table = source.table_sql(),
+            geom = ident(&source.geom_column),
+            part = fit_column(source, "ST_GeomFromEWKB($2)"),
+            id = source.id_sql(),
+            id_column = ident(&source.id_column),
+        );
+        let mut ids = vec![id];
+        for part in others {
+            let created =
+                sqlx::query_scalar(&copy).bind(id).bind(part).fetch_one(&mut *self.connection).await?;
+            self.record_creation(created).await?;
+            ids.push(created);
+        }
+        Ok(ids)
+    }
+
+    /// `others` shakllarini `id` ga qo'shadi va o'zlarini o'chiradi; atributlar `id` nikida qoladi.
+    pub async fn merge(&mut self, id: i64, others: &[i64], revision: Option<&str>) -> Result<()> {
+        if others.is_empty() || others.contains(&id) {
+            return Err(Error::bad_request("birlashtirish uchun boshqa obyektni tanlang"));
+        }
+        self.lock(id, revision).await?;
+        let source = self.source;
+        let ids: Vec<i64> = std::iter::once(id).chain(others.iter().copied()).collect();
+        // Qo'shni chegaralar odatda oxirgi xonalarda farq qiladi; aniq solishtirilsa, orada ko'rinmas tirqish qoladi.
+        let union = format!(
+            "ST_Union({}, (SELECT CASE WHEN proj4text LIKE '%longlat%' THEN 1e-9 ELSE 1e-4 END
+                           FROM spatial_ref_sys WHERE srid = {}))",
+            source.geom_sql(),
+            source.srid
+        );
+        let union =
+            if source.kind() == GeometryKind::Line { format!("ST_LineMerge({union})") } else { union };
+        let merged: Vec<u8> = sqlx::query_scalar(&format!(
+            "SELECT ST_AsEWKB({union}) FROM {} t WHERE {} = ANY ($1)",
+            source.table_sql(),
+            source.id_sql(),
+        ))
+        .bind(ids)
+        .fetch_one(&mut *self.connection)
+        .await
+        .map_err(geometry_error)?;
+        for other in others {
+            self.delete(*other, None).await?;
+        }
+        self.replace_geometry(id, &merged).await
+    }
+
+    async fn replace_geometry(&mut self, id: i64, ewkb: &[u8]) -> Result<()> {
+        self.record_change(id, Action::Update).await?;
+        sqlx::query(&format!(
+            "UPDATE {} t SET {} = {} WHERE {} = $1",
+            self.source.table_sql(),
+            ident(&self.source.geom_column),
+            fit_column(self.source, "ST_GeomFromEWKB($2)"),
+            self.source.id_sql(),
+        ))
+        .bind(id)
+        .bind(ewkb)
+        .execute(&mut *self.connection)
+        .await?;
+        Ok(())
+    }
+
     /// Yozuvni tranzaksiya oxirigacha band qiladi va u kutilgan holatdaligini tekshiradi.
     async fn lock(&mut self, id: i64, revision: Option<&str>) -> Result<()> {
         let sql = format!("{} WHERE {} = $1 FOR UPDATE", revision_sql(self.source), self.source.id_sql());
@@ -234,10 +333,24 @@ fn known_columns(source: &VectorSource, properties: &Map<String, Value>) -> Resu
 fn geometry_sql(source: &VectorSource, input: &str, srid: i32) -> String {
     let geometry =
         format!("ST_Transform(ST_SetSRID(ST_GeomFromGeoJSON({input}::jsonb), {srid}), {})", source.srid);
+    fit_column(source, &geometry)
+}
+
+fn fit_column(source: &VectorSource, geometry: &str) -> String {
     if source.geometry_type.to_ascii_uppercase().starts_with("MULTI") {
         format!("ST_Multi({geometry})")
     } else {
-        geometry
+        geometry.to_owned()
+    }
+}
+
+/// `PostGIS` geometriya xatolarini umumiy XX000 kodi bilan qaytaradi; ular foydalanuvchi shakliga bog'liq.
+fn geometry_error(error: sqlx::Error) -> Error {
+    match error {
+        sqlx::Error::Database(cause) if cause.code().as_deref() == Some("XX000") => {
+            Error::BadRequest(format!("shakl qabul qilinmadi: {}", cause.message()))
+        }
+        other => other.into(),
     }
 }
 
@@ -261,11 +374,7 @@ async fn validate_geometry(
     .bind(geometry)
     .fetch_one(connection)
     .await
-    .map_err(|error| match error {
-        // PostGIS GeoJSON xatolarini umumiy XX000 kodi bilan qaytaradi.
-        sqlx::Error::Database(cause) => Error::BadRequest(format!("GeoJSON noto'g'ri: {}", cause.message())),
-        other => other.into(),
-    })?;
+    .map_err(geometry_error)?;
     match reason {
         Some(reason) => Err(Error::BadRequest(format!("geometriya yaroqsiz: {reason}"))),
         None => Ok(()),

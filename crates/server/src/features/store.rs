@@ -4,7 +4,7 @@ use serde_json::{Map, Value};
 use sqlx::{PgPool, Postgres, QueryBuilder, types::Json};
 use yergis_core::{Feature, FeatureInput, FieldType, LayerSchema};
 
-use super::filter::Filter;
+use super::{export::Row, filter::Filter};
 use crate::{
     error::{Error, Result},
     layers::{
@@ -14,7 +14,8 @@ use crate::{
     sql::ident,
 };
 
-/// Identifikator, GeoJSON geometriya va atributlar.
+/// Identifikator, geometriya va atributlar.
+type WkbRow = (i64, Option<Vec<u8>>, Json<Map<String, Value>>);
 type FeatureRow = (i64, Option<Value>, Json<Map<String, Value>>);
 
 pub const MAX_PAGE: i64 = 5_000;
@@ -133,10 +134,16 @@ pub fn properties_sql(source: &VectorSource) -> String {
     format!("(SELECT to_jsonb(p) FROM (SELECT {}) p)", columns.join(", "))
 }
 
+/// Bitta sahifa: `limit` [`MAX_PAGE`] dan oshmaydi.
 pub async fn select(pool: &PgPool, source: &VectorSource, selection: &Selection) -> Result<Vec<Feature>> {
-    // Aniqlik: metrli tizimlarda ham, gradusda ham santimetrdan kichik.
+    let selection = Selection { limit: selection.limit.clamp(0, MAX_PAGE), ..selection.clone() };
+    select_all(pool, source, &selection).await
+}
+
+pub async fn select_all(pool: &PgPool, source: &VectorSource, selection: &Selection) -> Result<Vec<Feature>> {
+    // 9 xona – millimetrdan kichik: web'da yopishtirilgan nuqta qo'shnisi bilan aniq ustma-ust tushadi.
     let mut query = QueryBuilder::new(format!(
-        "SELECT {id}::bigint, ST_AsGeoJSON(ST_Transform({geom}, {srid}), 8, 0)::jsonb, {properties} FROM {table} t",
+        "SELECT {id}::bigint, ST_AsGeoJSON(ST_Transform({geom}, {srid}), 9, 0)::jsonb, {properties} FROM {table} t",
         id = source.id_sql(),
         geom = source.geom_sql(),
         srid = selection.output_srid,
@@ -145,7 +152,7 @@ pub async fn select(pool: &PgPool, source: &VectorSource, selection: &Selection)
     ));
     selection.push_where(&mut query, source);
     query.push(format!(" ORDER BY {} LIMIT ", source.id_sql()));
-    query.push_bind(selection.limit.clamp(0, MAX_PAGE)).push(" OFFSET ").push_bind(selection.offset.max(0));
+    query.push_bind(selection.limit.max(0)).push(" OFFSET ").push_bind(selection.offset.max(0));
 
     let rows: Vec<FeatureRow> = query.build_query_as().fetch_all(pool).await?;
     let features = rows
@@ -156,9 +163,38 @@ pub async fn select(pool: &PgPool, source: &VectorSource, selection: &Selection)
             geometry: geometry.unwrap_or(Value::Null),
             properties: properties.0,
             revision: None,
+            area: None,
+            length: None,
         })
         .collect();
     Ok(features)
+}
+
+/// Eksport uchun: geometriya WGS 84 dagi ikki o'lchamli WKB.
+pub async fn select_wkb(pool: &PgPool, source: &VectorSource, selection: &Selection) -> Result<Vec<Row>> {
+    let mut query = QueryBuilder::new(format!(
+        "SELECT {id}::bigint, ST_AsBinary(ST_Transform(ST_CurveToLine(ST_Force2D({geom})), {WGS84}), 'NDR'), {properties}
+         FROM {table} t",
+        id = source.id_sql(),
+        geom = source.geom_sql(),
+        properties = properties_sql(source),
+        table = source.table_sql(),
+    ));
+    selection.push_where(&mut query, source);
+    query.push(format!(" ORDER BY {} LIMIT ", source.id_sql())).push_bind(selection.limit);
+    let rows: Vec<WkbRow> = query.build_query_as().fetch_all(pool).await?;
+    Ok(rows.into_iter().map(|(id, wkb, properties)| Row { id, wkb, properties: properties.0 }).collect())
+}
+
+/// Ustundagi eng ko'p uchraydigan qiymatlar, matn ko'rinishida.
+pub async fn values(pool: &PgPool, source: &VectorSource, field: &str, limit: i64) -> Result<Vec<String>> {
+    let field = source.field(field).ok_or_else(|| Error::BadRequest(format!("`{field}` ustuni yo'q")))?;
+    let column = ident(&field.name);
+    let sql = format!(
+        "SELECT t.{column}::text FROM {} t WHERE t.{column} IS NOT NULL GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT $1",
+        source.table_sql()
+    );
+    Ok(sqlx::query_scalar(&sql).bind(limit).fetch_all(pool).await?)
 }
 
 pub async fn count(pool: &PgPool, source: &VectorSource, selection: &Selection) -> Result<i64> {
@@ -178,11 +214,22 @@ pub async fn select_ids(pool: &PgPool, source: &VectorSource, selection: &Select
 pub async fn find(pool: &PgPool, source: &VectorSource, id: i64) -> Result<Feature> {
     let selection = Selection { ids: Some(vec![id]), limit: 1, ..Selection::default() };
     let mut feature = select(pool, source, &selection).await?.pop().ok_or(Error::NotFound)?;
-    feature.revision =
-        sqlx::query_scalar(&format!("{} WHERE {} = $1", revision_sql(source), source.id_sql()))
-            .bind(id)
-            .fetch_optional(pool)
-            .await?;
+    let geography = format!("ST_Transform({}, {WGS84})::geography", source.geom_sql());
+    let details: Option<(String, Option<f64>, Option<f64>)> = sqlx::query_as(&format!(
+        "SELECT md5(t::text), nullif(ST_Area({geography}), 0),
+                nullif(greatest(ST_Length({geography}), ST_Perimeter({geography})), 0)
+         FROM {} t WHERE {} = $1",
+        source.table_sql(),
+        source.id_sql()
+    ))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    if let Some((revision, area, length)) = details {
+        feature.revision = Some(revision);
+        feature.area = area;
+        feature.length = length;
+    }
     Ok(feature)
 }
 

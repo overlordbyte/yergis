@@ -2,7 +2,6 @@
 
 mod capabilities;
 mod render;
-mod wkb;
 
 use std::collections::HashMap;
 
@@ -27,6 +26,7 @@ use crate::{
         publish::{WEB_MERCATOR, WGS84},
         record,
     },
+    sql::ident,
     state::AppState,
 };
 
@@ -244,24 +244,29 @@ async fn shapes(
     layer: &LayerRecord,
     source: &VectorSource,
     viewport: Viewport,
-) -> Result<Vec<Vec<u8>>> {
+) -> Result<Vec<render::Shape>> {
     let clip = viewport.with_margin(MARGIN);
     let Some(search_box) = extents.search_box(pool, layer, source, viewport.mercator(clip)).await? else {
         return Ok(Vec::new());
     };
+    // Ranglash ustuni keyin jadvaldan olib tashlangan bo'lsa, qatlam bitta rangda chiziladi.
+    let field = layer.style.category.as_ref().and_then(|category| source.field(&category.field));
+    let category =
+        field.map_or_else(|| "NULL::text".into(), |field| format!("t.{}::text", ident(&field.name)));
     let sql = format!(
-        "SELECT ST_AsBinary(ST_ClipByBox2D(ST_Simplify(g, $5, true), ST_MakeEnvelope($1, $2, $3, $4)::box2d), 'NDR')
-         FROM (SELECT ST_Transform(ST_CurveToLine(ST_Force2D({geom})), {srid}) AS g
+        "SELECT category, ST_AsBinary(ST_ClipByBox2D(ST_Simplify(g, $5, true), ST_MakeEnvelope($1, $2, $3, $4)::box2d), 'NDR')
+         FROM (SELECT ST_Transform(ST_CurveToLine(ST_Force2D({geom})), {srid}) AS g, {category} AS category
                FROM {table} t WHERE {search} ORDER BY {id} LIMIT {MAX_FEATURES}) s
          WHERE g IS NOT NULL",
         geom = source.geom_sql(),
         srid = viewport.srid,
+        category = category,
         table = source.table_sql(),
         search = SearchBox::sql(source, 6),
         id = source.id_sql(),
     );
     let [x, y] = viewport.pixel();
-    let mut query = sqlx::query_scalar(&sql);
+    let mut query = sqlx::query_as(&sql);
     for number in clip.into_iter().chain([x.min(y) / 2.0]).chain(search_box.parameters()) {
         query = query.bind(number);
     }

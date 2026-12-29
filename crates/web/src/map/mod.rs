@@ -2,12 +2,17 @@
 
 mod editor;
 mod history;
+mod print;
+mod search;
 mod table;
 mod tree;
 
 use leptos::prelude::*;
 use serde_json::{Map, Value};
-use yergis_core::{ClientConfig, Feature, FeatureInput, GeometryKind, Layer, LayerSchema};
+use yergis_core::{
+    ClientConfig, Feature, FeatureInput, GeometryKind, Layer, LayerSchema, MergeRequest, SplitRequest,
+    measure::{Measure, measure},
+};
 
 use crate::{
     api,
@@ -33,6 +38,21 @@ pub struct Selection {
     pub editing: bool,
     /// Shakl xaritada tahrirga ochilganmi.
     pub reshaping: bool,
+    pub area: Option<f64>,
+    pub length: Option<f64>,
+}
+
+/// Xaritadagi chizish yoki bosish hozir nima uchun ishlatilmoqda.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    /// Yangi obyekt chizish.
+    Draw(GeometryKind),
+    /// Faqat o'lchash, saqlanmaydi.
+    Measure(GeometryKind),
+    /// Tanlangan obyektni kesuvchi chiziq.
+    Split,
+    /// Tanlangan obyektga qo'shiladigan obyektni bosish.
+    Merge,
 }
 
 /// Xarita sahifasining holati va amallari.
@@ -42,8 +62,9 @@ pub struct MapState {
     /// Daraxtda tanlangan qatlam: chizish va jadval shu qatlam bilan ishlaydi.
     pub active: RwSignal<Option<i64>>,
     pub selection: RwSignal<Option<Selection>>,
-    /// Hozir chizilayotgan shakl turi.
-    pub drawing: RwSignal<Option<GeometryKind>>,
+    pub tool: RwSignal<Option<Tool>>,
+    pub measure: RwSignal<Option<Measure>>,
+    pub print_open: RwSignal<bool>,
     pub table_open: RwSignal<bool>,
 }
 
@@ -75,7 +96,7 @@ impl MapState {
         self.app.run(async move {
             let schema: LayerSchema = api::get(&format!("/layers/{layer_id}/schema")).await?;
             let feature: Feature = api::get(&format!("/layers/{layer_id}/features/{feature_id}")).await?;
-            bridge::stop_draw();
+            self.stop_tool();
             bridge::highlight(Some(&feature.geometry));
             if let Some(bounds) = bounds(&feature.geometry).filter(|_| zoom) {
                 bridge::fit_bounds(bounds);
@@ -90,27 +111,49 @@ impl MapState {
                 revision: feature.revision,
                 editing: false,
                 reshaping: false,
+                area: feature.area,
+                length: feature.length,
             }));
             Ok(())
         });
     }
 
     pub fn close(self) {
-        bridge::stop_draw();
+        self.stop_tool();
         bridge::highlight(None);
-        self.drawing.set(None);
         self.selection.set(None);
     }
 
-    pub fn draw(self, shape: GeometryKind) {
-        self.close();
-        self.drawing.set(Some(shape));
-        bridge::start_draw(shape);
+    /// Chizishni to'xtatadi, tanlangan obyekt esa qoladi.
+    pub fn stop_tool(self) {
+        bridge::stop_draw();
+        self.tool.set(None);
+        self.measure.set(None);
+    }
+
+    pub fn start_tool(self, tool: Tool) {
+        let layer_id = self.active.get_untracked();
+        match tool {
+            Tool::Draw(shape) => {
+                self.close();
+                bridge::start_draw(shape, layer_id);
+            }
+            Tool::Measure(shape) => {
+                self.close();
+                bridge::start_draw(shape, None);
+            }
+            Tool::Split => {
+                self.stop_tool();
+                bridge::start_draw(GeometryKind::Line, layer_id);
+            }
+            Tool::Merge => self.stop_tool(),
+        }
+        self.tool.set(Some(tool));
     }
 
     /// Shakl chizib bo'lingach, atributlar oynasini ochadi.
     fn finish_drawing(self) {
-        self.drawing.set(None);
+        self.tool.set(None);
         let Some(layer) = self.active.get_untracked().and_then(|id| self.layer(id)) else { return };
         self.app.run(async move {
             let schema: LayerSchema = api::get(&format!("/layers/{}/schema", layer.id)).await?;
@@ -123,7 +166,76 @@ impl MapState {
                 revision: None,
                 editing: true,
                 reshaping: true,
+                area: None,
+                length: None,
             }));
+            Ok(())
+        });
+    }
+
+    fn on_change(self) {
+        let measured = bridge::current_geometry().map(|geometry| measure(&geometry));
+        self.measure.set(measured.filter(|measure| measure.length > 0.0));
+    }
+
+    fn on_click(self, hits: &[(i64, i64)]) {
+        if self.tool.get_untracked() == Some(Tool::Merge) {
+            let current =
+                self.selection.with_untracked(|selection| selection.as_ref().map(|s| (s.layer.id, s.id)));
+            // Boshqa qatlam ustini yopib turgan bo'lsa ham, shu qatlamdagi obyekt olinadi.
+            let other = hits.iter().find(|(layer_id, id)| {
+                current.is_some_and(|(layer, own)| layer == *layer_id && own != Some(*id))
+            });
+            if let Some((_, id)) = other {
+                self.merge(*id);
+            }
+            return;
+        }
+        match hits.first() {
+            Some((layer_id, feature_id)) => self.select(*layer_id, *feature_id, false),
+            None => self.close(),
+        }
+    }
+
+    fn on_drawn(self) {
+        match self.tool.get_untracked() {
+            Some(Tool::Draw(_)) => self.finish_drawing(),
+            Some(Tool::Split) => self.split(),
+            // O'lchov ekranda qoladi, foydalanuvchi uni surib aniqlashtirishi mumkin.
+            _ => {}
+        }
+    }
+
+    fn split(self) {
+        let (Some(Selection { layer, id: Some(id), revision, .. }), Some(line)) =
+            (self.selection.get_untracked(), bridge::current_geometry())
+        else {
+            return;
+        };
+        self.stop_tool();
+        self.app.run(async move {
+            let request = SplitRequest { line, revision };
+            let path = format!("/layers/{}/features/{id}/split", layer.id);
+            let ids: Vec<i64> = api::post(&path, &request).await?;
+            self.app.reload_layers().await?;
+            self.app.notify(&format!("{} ta obyektga bo'lindi", ids.len()));
+            self.select(layer.id, id, false);
+            Ok(())
+        });
+    }
+
+    fn merge(self, other: i64) {
+        let Some(Selection { layer, id: Some(id), revision, .. }) = self.selection.get_untracked() else {
+            return;
+        };
+        self.app.run(async move {
+            let layer_id = layer.id;
+            let request = MergeRequest { with: vec![other], revision };
+            let _: Feature = api::post(&format!("/layers/{layer_id}/features/{id}/merge"), &request).await?;
+            self.stop_tool();
+            self.app.reload_layers().await?;
+            self.app.notify("Birlashtirildi");
+            self.select(layer_id, id, false);
             Ok(())
         });
     }
@@ -132,7 +244,8 @@ impl MapState {
         self.selection.update(|selection| {
             if let Some(selection) = selection {
                 selection.editing = true;
-                selection.reshaping = bridge::edit_geometry(&selection.geometry);
+                selection.reshaping =
+                    bridge::edit_geometry(&selection.geometry, selection.layer.id, selection.id);
                 if selection.reshaping {
                     bridge::highlight(None);
                 }
@@ -215,7 +328,9 @@ pub fn MapPage() -> impl IntoView {
         app,
         active: RwSignal::new(None),
         selection: RwSignal::new(None),
-        drawing: RwSignal::new(None),
+        tool: RwSignal::new(None),
+        measure: RwSignal::new(None),
+        print_open: RwSignal::new(false),
         table_open: RwSignal::new(false),
     };
     provide_context(map);
@@ -226,10 +341,12 @@ pub fn MapPage() -> impl IntoView {
         let config: ClientConfig = api::get("/config").await?;
         let on_event = move |event| match event {
             MapEvent::Move(position) => cursor.set(Some(position)),
-            MapEvent::Click(Some((layer_id, feature_id))) => map.select(layer_id, feature_id, false),
-            MapEvent::Click(None) => map.close(),
-            MapEvent::Drawn => map.finish_drawing(),
+            MapEvent::Click(hits) => map.on_click(&hits),
+            MapEvent::Drawn => map.on_drawn(),
+            MapEvent::Change => map.on_change(),
         };
+        app.attribution
+            .set(config.basemap.as_ref().map(|basemap| basemap.attribution.clone()).unwrap_or_default());
         bridge::create_map(CONTAINER, config.basemap.as_ref(), on_event);
         created.set(true);
         Ok(())
@@ -267,13 +384,29 @@ pub fn MapPage() -> impl IntoView {
             </section>
             <FeaturePanel/>
             <Show when=move || map.table_open.get() && map.active_layer().is_some()><AttributeTable/></Show>
+            <Show when=move || map.print_open.get()><print::PrintDialog/></Show>
         </div>
+    }
+}
+
+/// Kichik qiymatlar metrda, kattalari gektar va kilometrda.
+pub fn describe_measure(length: Option<f64>, area: Option<f64>) -> String {
+    let length = length.map(|metres| {
+        if metres < 1_000.0 { format!("{metres:.2} m") } else { format!("{:.3} km", metres / 1_000.0) }
+    });
+    let area = area.map(|square| {
+        if square < 10_000.0 { format!("{square:.2} m²") } else { format!("{:.4} ga", square / 10_000.0) }
+    });
+    match (area, length) {
+        (Some(area), Some(length)) => format!("{area}, perimetri {length}"),
+        (area, length) => area.or(length).unwrap_or_default(),
     }
 }
 
 #[component]
 fn DrawToolbar() -> impl IntoView {
     let map: MapState = expect_context();
+    let tilted = RwSignal::new(false);
     let shapes = move || {
         let layer = map.active_layer().filter(|layer| layer.can_edit)?;
         Some(match layer.geometry? {
@@ -281,23 +414,52 @@ fn DrawToolbar() -> impl IntoView {
             kind => vec![kind],
         })
     };
+    let button = move |tool: Tool, label: String| {
+        view! {
+            <button aria-pressed=move || (map.tool.get() == Some(tool)).to_string()
+                on:click=move |_| map.start_tool(tool)>{label}</button>
+        }
+    };
     let hint = move || {
-        map.drawing.get().map(|shape| match shape {
-            GeometryKind::Point | GeometryKind::Mixed => "Xaritada joyni bosing",
-            GeometryKind::Line => "Nuqtalarni bosing, oxirgi nuqtani yana bosib tugating",
-            GeometryKind::Polygon => "Burchaklarni bosing, birinchi nuqtani bosib yoping",
+        let text = match map.tool.get()? {
+            Tool::Draw(GeometryKind::Point | GeometryKind::Mixed) => "Xaritada joyni bosing",
+            Tool::Draw(GeometryKind::Line) | Tool::Measure(GeometryKind::Line) => {
+                "Nuqtalarni bosing, oxirgi nuqtani yana bosib tugating"
+            }
+            Tool::Draw(GeometryKind::Polygon) | Tool::Measure(_) => {
+                "Burchaklarni bosing, birinchi nuqtani bosib yoping"
+            }
+            Tool::Split => "Obyektni kesib o'tadigan chiziq chizing, oxirgi nuqtani yana bosib tugating",
+            Tool::Merge => "Qo'shiladigan obyektni bosing",
+        };
+        Some(text)
+    };
+    let measured = move || {
+        map.measure.get().map(|Measure { length, area }| {
+            // Chiziq ham, poligon ham "yuza" beradi; chiziqniki ma'nosiz.
+            let is_area = area > 0.0;
+            format!("≈ {}", describe_measure(Some(length), is_area.then_some(area)))
         })
+    };
+    let toggle_tilt = move |_| {
+        tilted.update(|tilted| *tilted = !*tilted);
+        bridge::set_tilt(tilted.get_untracked());
     };
     view! {
         <div class="toolbar">
-            {move || shapes().map(|shapes| shapes.into_iter().map(|shape| view! {
-                <button aria-pressed=move || (map.drawing.get() == Some(shape)).to_string()
-                    on:click=move |_| map.draw(shape)>{shape.label()} " chizish"</button>
-            }).collect_view())}
-            <Show when=move || map.drawing.get().is_some()>
-                <button on:click=move |_| map.close()>"Bekor qilish"</button>
-                <span class="hint">{hint}</span>
-            </Show>
+            {move || shapes().map(|shapes| {
+                let buttons = shapes.into_iter().map(|shape| button(Tool::Draw(shape), format!("{} chizish", shape.label())));
+                buttons.collect_view()
+            })}
+            {button(Tool::Measure(GeometryKind::Line), "Masofa".into())}
+            {button(Tool::Measure(GeometryKind::Polygon), "Maydon".into())}
+            <button aria-pressed=move || tilted.get().to_string() on:click=toggle_tilt>"3D"</button>
+            <button on:click=move |_| map.print_open.set(true)>"Chop etish"</button>
+            {move || measured().map(|text| view! { <output class="hint measure">{text}</output> })}
+            {move || hint().map(|text| view! {
+                <button on:click=move |_| map.stop_tool()>"Bekor qilish"</button>
+                <span class="hint">{text}</span>
+            })}
         </div>
     }
 }

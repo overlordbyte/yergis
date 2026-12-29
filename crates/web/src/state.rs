@@ -25,6 +25,8 @@ pub struct App {
     pub layers: RwSignal<Vec<Layer>>,
     /// Foydalanuvchi o'chirib qo'ygan tugunlar.
     pub hidden: RwSignal<HashSet<i64>>,
+    /// Asos xarita manbasi, chop etilganda ham ko'rsatilishi shart.
+    pub attribution: RwSignal<String>,
     pub login_open: RwSignal<bool>,
     pub toast: RwSignal<Option<Toast>>,
 }
@@ -36,6 +38,7 @@ impl App {
             profile: RwSignal::new(None),
             layers: RwSignal::new(Vec::new()),
             hidden: RwSignal::new(HashSet::new()),
+            attribution: RwSignal::new(String::new()),
             login_open: RwSignal::new(false),
             toast: RwSignal::new(None),
         };

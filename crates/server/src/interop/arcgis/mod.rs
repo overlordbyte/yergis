@@ -15,7 +15,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use yergis_core::{Feature, Field, FieldType, GeometryKind};
+use yergis_core::{Feature, Field, FieldType, GeometryKind, LayerStyle};
 
 use self::geometry::{Area, parse_area, parse_srid, to_esri};
 use super::base_url;
@@ -387,24 +387,44 @@ fn esri_fields(source: &VectorSource, fields: &[Field]) -> Vec<Value> {
 
 fn renderer(record: &LayerRecord, kind: GeometryKind) -> Value {
     let style = &record.style.0;
-    let channel = |start: usize| {
-        style.color.get(start..start + 2).and_then(|hex| u8::from_str_radix(hex, 16).ok()).unwrap_or(0)
+    let default = symbol(style, &style.color, kind);
+    let Some(category) = &style.category else {
+        return json!({ "type": "simple", "symbol": default });
     };
-    let color = |alpha: f64| json!([channel(1), channel(3), channel(5), (alpha * 255.0).round()]);
-    let outline = json!({ "type": "esriSLS", "style": "esriSLSSolid", "color": color(1.0), "width": 1 });
-    let symbol = match kind {
+    let values: Vec<Value> = category
+        .colors
+        .iter()
+        .map(|entry| {
+            json!({ "value": entry.value, "label": entry.value, "symbol": symbol(style, &entry.color, kind) })
+        })
+        .collect();
+    json!({
+        "type": "uniqueValue",
+        "field1": category.field,
+        "defaultSymbol": default,
+        "defaultLabel": "Boshqa",
+        "uniqueValueInfos": values,
+    })
+}
+
+fn symbol(style: &LayerStyle, color: &str, kind: GeometryKind) -> Value {
+    let channel = |start: usize| {
+        color.get(start..start + 2).and_then(|hex| u8::from_str_radix(hex, 16).ok()).unwrap_or(0)
+    };
+    let rgba = |alpha: f64| json!([channel(1), channel(3), channel(5), (alpha * 255.0).round()]);
+    let outline = json!({ "type": "esriSLS", "style": "esriSLSSolid", "color": rgba(1.0), "width": 1 });
+    match kind {
         GeometryKind::Line => {
-            json!({ "type": "esriSLS", "style": "esriSLSSolid", "color": color(style.opacity), "width": style.size })
+            json!({ "type": "esriSLS", "style": "esriSLSSolid", "color": rgba(style.opacity), "width": style.size })
         }
         GeometryKind::Polygon => {
-            json!({ "type": "esriSFS", "style": "esriSFSSolid", "color": color(style.opacity), "outline": outline })
+            json!({ "type": "esriSFS", "style": "esriSFSSolid", "color": rgba(style.opacity), "outline": outline })
         }
         GeometryKind::Point | GeometryKind::Mixed => json!({
-            "type": "esriSMS", "style": "esriSMSCircle", "color": color(style.opacity),
+            "type": "esriSMS", "style": "esriSMSCircle", "color": rgba(style.opacity),
             "size": style.size * 2.0, "outline": outline
         }),
-    };
-    json!({ "type": "simple", "symbol": symbol })
+    }
 }
 
 fn esri_feature(feature: Feature) -> Value {

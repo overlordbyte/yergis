@@ -13,19 +13,20 @@ use axum::{
 use moka::future::Cache;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-use yergis_core::FieldType;
+use yergis_core::{FieldType, GeometryKind};
 
 use crate::{
     auth::Principal,
     error::{Error, Result},
     extent::{ExtentCache, SearchBox, shared_error},
-    layers::{LayerRecord, VectorSource, record},
+    layers::{LayerRecord, VectorSource, publish::WEB_MERCATOR, record},
     sql::ident,
     state::AppState,
 };
 
 const MAX_ZOOM: u8 = 24;
 const MAX_FEATURES: i64 = 50_000;
+const MAX_LABELS: i64 = 5_000;
 const EXTENT: i32 = 4096;
 const BUFFER: i32 = 128;
 /// `BUFFER` ning tile o'lchamiga nisbati.
@@ -105,7 +106,13 @@ impl TileCache {
             .try_get_with(key, async {
                 let source = layer.source(pool).await?;
                 let body = match extents.search_box(pool, layer, &source, tile.bounds(MARGIN)).await? {
-                    Some(search_box) => render(pool, &source, tile, search_box).await?,
+                    Some(search_box) => {
+                        let mut body = render(pool, &source, tile, search_box).await?;
+                        if let Some(field) = label_field(layer, &source) {
+                            body.extend(render_labels(pool, &source, field, tile, search_box).await?);
+                        }
+                        body
+                    }
                     None => Vec::new(),
                 };
                 let etag = format!("\"{}\"", hex::encode(&Sha256::digest(&body)[..12]));
@@ -199,6 +206,41 @@ async fn render(
         query = query.bind(number);
     }
     Ok(query.bind(&source.layer_name).fetch_one(pool).await?)
+}
+
+/// Poligon bir nechta tile'ga bo'linadi va yozuvi har birida takrorlanardi. Shuning uchun yozuv nuqtasi
+/// alohida qatlamda, faqat o'zi tushgan tile'da beriladi.
+fn label_field<'a>(layer: &LayerRecord, source: &'a VectorSource) -> Option<&'a str> {
+    let field = source.field(layer.style.label_field.as_deref()?)?;
+    (source.kind() == GeometryKind::Polygon).then_some(field.name.as_str())
+}
+
+async fn render_labels(
+    pool: &PgPool,
+    source: &VectorSource,
+    field: &str,
+    tile: TileId,
+    search_box: SearchBox,
+) -> Result<Vec<u8>> {
+    let sql = format!(
+        "WITH points AS (
+            SELECT ST_Transform(ST_PointOnSurface(ST_Force2D({geom})), {WEB_MERCATOR}) AS point, t.{field}::text AS label
+            FROM {table} t WHERE {search} AND t.{field} IS NOT NULL LIMIT {MAX_LABELS}),
+         labels AS (
+            SELECT label, ST_AsMVTGeom(point, ST_MakeEnvelope($1, $2, $3, $4, {WEB_MERCATOR})::box2d, {EXTENT}, 0, true) AS geom
+            FROM points
+            WHERE ST_X(point) >= $1 AND ST_X(point) < $3 AND ST_Y(point) > $2 AND ST_Y(point) <= $4)
+         SELECT coalesce(ST_AsMVT(labels, $10, {EXTENT}, 'geom'), '') FROM labels WHERE geom IS NOT NULL",
+        geom = source.geom_sql(),
+        field = ident(field),
+        table = source.table_sql(),
+        search = SearchBox::sql(source, 5),
+    );
+    let mut query = sqlx::query_scalar(&sql);
+    for number in tile.bounds(0.0).into_iter().chain(search_box.parameters()) {
+        query = query.bind(number);
+    }
+    Ok(query.bind(format!("{}__label", source.layer_name)).fetch_one(pool).await?)
 }
 
 #[cfg(test)]

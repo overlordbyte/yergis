@@ -1,6 +1,9 @@
 use leptos::{ev::SubmitEvent, prelude::*};
 use std::collections::HashSet;
-use yergis_core::{Grant, Layer, LayerSettings, LayerStyle, Visibility};
+use yergis_core::{
+    Capability, CategoryColor, CategoryStyle, Field, Grant, Layer, LayerSchema, LayerSettings, LayerStyle,
+    Visibility,
+};
 
 use super::{Roles, create::CreatePanel, group_options};
 use crate::{
@@ -65,11 +68,29 @@ fn SettingsForm(layer: Layer, editing: RwSignal<Option<i64>>) -> impl IntoView {
     let size = RwSignal::new(layer.style.size.to_string());
     let min_zoom = RwSignal::new(layer.min_zoom.to_string());
     let max_zoom = RwSignal::new(layer.max_zoom.to_string());
+    let label_field = RwSignal::new(layer.style.label_field.clone().unwrap_or_default());
+    let height_field = RwSignal::new(layer.style.height_field.clone().unwrap_or_default());
+    let search_field = RwSignal::new(layer.search_field.clone().unwrap_or_default());
+    let category = RwSignal::new(layer.style.category.clone());
+    let fields = RwSignal::new(Vec::<Field>::new());
     let grants = RwSignal::new(Vec::<GrantChoice>::new());
 
+    if !is_group {
+        app.run(async move {
+            let schema: LayerSchema = api::get(&format!("/layers/{id}/schema")).await?;
+            fields.set(schema.fields);
+            Ok(())
+        });
+    }
     app.run(async move {
         let saved: Vec<Grant> = api::get(&format!("/layers/{id}/grants")).await?;
-        let choices = roles.0.get_untracked().into_iter().map(|role| {
+        // Qatlam boshqaruvchilari hammasini ko'radi, ularga ruxsat berish shart emas.
+        let limited = roles
+            .0
+            .get_untracked()
+            .into_iter()
+            .filter(|role| !role.capabilities.contains(&Capability::ManageLayers));
+        let choices = limited.map(|role| {
             let choice = match saved.iter().find(|grant| grant.role_id == role.id) {
                 None => "none",
                 Some(grant) if grant.can_edit => "edit",
@@ -81,6 +102,17 @@ fn SettingsForm(layer: Layer, editing: RwSignal<Option<i64>>) -> impl IntoView {
         Ok(())
     });
 
+    let optional = |value: RwSignal<String>| Some(value.get_untracked()).filter(|text| !text.is_empty());
+    let field_options = move |numeric: bool| {
+        Signal::derive(move || {
+            let mut options = vec![(String::new(), "Yo'q".to_owned())];
+            fields.with(|fields| {
+                let suitable = fields.iter().filter(|field| !numeric || field.kind.is_numeric());
+                options.extend(suitable.map(|field| (field.name.clone(), field.name.clone())));
+            });
+            options
+        })
+    };
     let read = move || -> api::Result<LayerSettings> {
         let number = |value: RwSignal<String>, name: &str| {
             value.get_untracked().trim().parse::<f64>().map_err(|_| format!("{name}: son kiriting"))
@@ -96,7 +128,11 @@ fn SettingsForm(layer: Layer, editing: RwSignal<Option<i64>>) -> impl IntoView {
                 color: color.get_untracked(),
                 opacity: number(opacity, "Shaffoflik")?,
                 size: number(size, "O'lcham")?,
+                label_field: optional(label_field),
+                height_field: optional(height_field),
+                category: category.get_untracked(),
             },
+            search_field: optional(search_field),
             min_zoom: number(min_zoom, "Eng kichik masshtab")? as i32,
             max_zoom: number(max_zoom, "Eng katta masshtab")? as i32,
         })
@@ -173,7 +209,11 @@ fn SettingsForm(layer: Layer, editing: RwSignal<Option<i64>>) -> impl IntoView {
                         <TextField label="Qalinlik yoki radius, px" value=size kind="number"/>
                         <TextField label="Eng kichik masshtab" value=min_zoom kind="number"/>
                         <TextField label="Eng katta masshtab" value=max_zoom kind="number"/>
+                        <SelectField label="Xaritadagi yozuv" value=label_field options=field_options(false)/>
+                        <SelectField label="3D balandlik, metr" value=height_field options=field_options(true)/>
+                        <SelectField label="Qidiruv ustuni" value=search_field options=field_options(false)/>
                     </div>
+                    <CategoryEditor layer_id=id category options=field_options(false)/>
                 </fieldset>
             })}
             <div class="actions">
@@ -182,5 +222,65 @@ fn SettingsForm(layer: Layer, editing: RwSignal<Option<i64>>) -> impl IntoView {
                 <ConfirmButton label="Nashrdan olish" confirm="Rostdan nashrdan olinsinmi?" on_confirm=unpublish/>
             </div>
         </form>
+    }
+}
+
+/// Bir-biridan yaxshi ajraladigan ranglar; tugasa, boshidan takrorlanadi.
+const PALETTE: [&str; 12] = [
+    "#0e7c86", "#e07a2f", "#5b5ea6", "#7fae3c", "#c2412d", "#e9b44c", "#3a86c8", "#a8568f", "#2f8f5b",
+    "#8d6e4f", "#d9688a", "#6b7f87",
+];
+
+/// Ustun tanlansa, undagi qiymatlarga ranglar o'zi beriladi; keyin har birini almashtirish mumkin.
+#[component]
+fn CategoryEditor(
+    layer_id: i64,
+    category: RwSignal<Option<CategoryStyle>>,
+    options: Signal<Vec<(String, String)>>,
+) -> impl IntoView {
+    let app = App::get();
+    let field = RwSignal::new(category.with_untracked(|category| {
+        category.as_ref().map(|category| category.field.clone()).unwrap_or_default()
+    }));
+    Effect::new(move |previous: Option<String>| {
+        let chosen = field.get();
+        if previous.is_some_and(|previous| previous != chosen) {
+            category.set(None);
+            if !chosen.is_empty() {
+                let field = chosen.clone();
+                app.run(async move {
+                    let path = format!("/layers/{layer_id}/values?field={}", api::encode(&field));
+                    let values: Vec<String> = api::get(&path).await?;
+                    let colors = values.into_iter().zip(PALETTE.iter().cycle());
+                    let colors = colors
+                        .map(|(value, color)| CategoryColor { value, color: (*color).to_owned() })
+                        .collect();
+                    category.set(Some(CategoryStyle { field, colors }));
+                    Ok(())
+                });
+            }
+        }
+        chosen
+    });
+    let recolor = move |index: usize, color: String| {
+        category.update_untracked(|category| {
+            if let Some(entry) = category.as_mut().and_then(|category| category.colors.get_mut(index)) {
+                entry.color = color;
+            }
+        });
+    };
+    view! {
+        <SelectField label="Qiymatiga qarab ranglash" value=field options/>
+        <div class="palette">
+            {move || category.get().map(|category| {
+                category.colors.into_iter().enumerate().map(|(index, entry)| view! {
+                    <label>
+                        <input type="color" prop:value=entry.color
+                            on:input:target=move |event| recolor(index, event.target().value())/>
+                        {entry.value}
+                    </label>
+                }).collect_view()
+            })}
+        </div>
     }
 }

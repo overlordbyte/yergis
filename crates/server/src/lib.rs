@@ -16,6 +16,7 @@ mod sql;
 mod state;
 mod tiles;
 mod web;
+mod wkb;
 
 use axum::{
     Json, Router,

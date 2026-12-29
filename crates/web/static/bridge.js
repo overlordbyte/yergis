@@ -6,6 +6,9 @@ import { mapStyle } from "./basemap.js";
 const HIGHLIGHT = "yergis-highlight";
 const HIGHLIGHT_COLOR = "#e9b44c";
 const CLICK_TOLERANCE = 5;
+const SNAP_PIXELS = 12;
+const SNAP_MIN_ZOOM = 12;
+const SNAP_LIMIT = 2000;
 const EMPTY = { type: "FeatureCollection", features: [] };
 const SHAPES = { point: "Point", line: "LineString", polygon: "Polygon" };
 
@@ -14,6 +17,12 @@ let draw;
 let ready = false;
 let layers = [];
 let pendingLayers = null;
+/** Tahrirlanayotgan poligonlarning teshiklari: Terra Draw ularni qo'llamaydi, saqlashda qaytarib qo'shiladi. */
+const holes = new Map();
+let isMultipart = false;
+/** Yopishtirish uchun qo'shni nuqtalar va ular olinadigan qatlam. */
+let snapVertices = [];
+let snapSource = null;
 
 export function init(container, basemap, emit) {
   map = new maplibregl.Map({
@@ -34,12 +43,13 @@ export function init(container, basemap, emit) {
     startDrawing(emit);
     ready = true;
     if (pendingLayers) setLayers(pendingLayers);
+    map.on("moveend", loadSnapVertices);
   });
   map.on("mousemove", ({ lngLat }) => emit("move", JSON.stringify([lngLat.lng, lngLat.lat, map.getZoom()])));
   map.on("click", ({ point }) => {
     if (!ready || draw.getMode() !== "static") return;
-    const hit = featureAt(point);
-    emit("click", hit ? JSON.stringify([Number(hit.source.slice(6)), hit.id]) : "null");
+    const hits = featuresAt(point).map(({ source, id }) => [Number(source.slice(6)), id]);
+    emit("click", JSON.stringify(hits));
   });
 }
 
@@ -47,10 +57,13 @@ export function resize() {
   map?.resize();
 }
 
-function featureAt({ x, y }) {
+/** Bosilgan joydagi obyektlar, eng tepadagisi birinchi. */
+function featuresAt({ x, y }) {
   const box = [[x - CLICK_TOLERANCE, y - CLICK_TOLERANCE], [x + CLICK_TOLERANCE, y + CLICK_TOLERANCE]];
   const ids = layers.flatMap((layer) => styleLayersOf(layer).map(({ id }) => id));
-  return map.queryRenderedFeatures(box, { layers: ids.filter((id) => map.getLayer(id)) })[0];
+  return map.queryRenderedFeatures(box, { layers: ids.filter((id) => map.getLayer(id)) })
+    // Yozuv nuqtasida obyekt raqami yo'q; uning ostidagi poligon baribir topiladi.
+    .filter(({ id }) => id !== undefined);
 }
 
 function addHighlight() {
@@ -68,18 +81,49 @@ function addHighlight() {
   });
 }
 
+/** Toifalar bo'yicha rang ifodasi yoki bitta rang. */
+function colorOf({ color, category }) {
+  if (!category?.colors.length) return color;
+  const pairs = category.colors.flatMap(({ value, color: own }) => [value, own]);
+  return ["match", ["to-string", ["get", category.field]], ...pairs, color];
+}
+
+/** Poligon yozuvi uchun server alohida bitta nuqta beradi, aks holda u har bir tile'da takrorlanardi. */
+function labelOf(layer) {
+  const isPolygon = layer.geometry === "polygon";
+  return {
+    id: `layer-${layer.id}-label`, type: "symbol", source: `layer-${layer.id}`,
+    "source-layer": isPolygon ? `${layer.name}__label` : layer.name,
+    minzoom: layer.min_zoom, maxzoom: layer.max_zoom,
+    layout: {
+      "text-field": ["to-string", ["get", isPolygon ? "label" : layer.label_field]], "text-font": ["Noto Sans Regular"], "text-size": 12,
+      "symbol-placement": layer.geometry === "line" ? "line-center" : "point",
+      ...(layer.geometry === "point" && { "text-anchor": "top", "text-offset": [0, 0.6] }),
+    },
+    paint: { "text-color": "#16282f", "text-halo-color": "#fff", "text-halo-width": 1.5 },
+  };
+}
+
 /** Qatlam ko'rinishi: `{id, name, version, geometry, color, opacity, size, min_zoom, max_zoom}`. */
 function styleLayersOf(layer) {
-  const { color, opacity, size } = layer;
+  const { opacity, size } = layer;
+  const color = colorOf(layer);
   const shapes = layer.geometry === "mixed" ? ["polygon", "line", "point"] : [layer.geometry];
-  return shapes.flatMap((shape) => {
+  const drawn = shapes.flatMap((shape) => {
     const base = {
       source: `layer-${layer.id}`, "source-layer": layer.name,
       minzoom: layer.min_zoom, maxzoom: layer.max_zoom, filter: ["==", ["geometry-type"], SHAPES[shape]],
     };
     const id = `layer-${layer.id}-${shape}`;
     switch (shape) {
-      case "polygon": return [
+      case "polygon": if (layer.height_field) return [{
+        ...base, id, type: "fill-extrusion",
+        paint: {
+          "fill-extrusion-color": color, "fill-extrusion-opacity": Math.max(opacity, 0.4),
+          "fill-extrusion-height": ["to-number", ["get", layer.height_field], 0],
+        },
+      }];
+      return [
         { ...base, id, type: "fill", paint: { "fill-color": color, "fill-opacity": opacity } },
         { ...base, id: `${id}-edge`, type: "line", paint: { "line-color": color, "line-width": Math.min(size, 3) } },
       ];
@@ -96,6 +140,7 @@ function styleLayersOf(layer) {
       }];
     }
   });
+  return layer.label_field ? [...drawn, labelOf(layer)] : drawn;
 }
 
 /** Xaritani berilgan ro'yxatga moslaydi; ro'yxatdagi birinchi qatlam eng tepada chiziladi. */
@@ -130,9 +175,10 @@ export function setLayers(json) {
     }
   }
   layers = next;
-  // Belgilash va chizish qatlamlari doim tepada tursin.
-  for (const { id } of map.getStyle().layers) {
-    if (id.startsWith(HIGHLIGHT) || id.startsWith("td-")) map.moveLayer(id);
+  // Tepada: avval yozuvlar, ular ustida belgilash, eng ustida chizish qatlamlari.
+  const ids = map.getStyle().layers.map(({ id }) => id);
+  for (const isOnTop of [(id) => id.endsWith("-label"), (id) => id.startsWith(HIGHLIGHT), (id) => id.startsWith("td-")]) {
+    ids.filter(isOnTop).forEach((id) => map.moveLayer(id));
   }
 }
 
@@ -145,13 +191,15 @@ export function fitBounds([west, south, east, north]) {
 }
 
 function startDrawing(emit) {
-  const editable = { feature: { draggable: true, coordinates: { midpoints: true, draggable: true, deletable: true } } };
+  const snapping = { toCustom: nearestVertex };
+  const coordinates = { midpoints: true, draggable: true, deletable: true, snappable: snapping };
+  const editable = { feature: { draggable: true, coordinates } };
   draw = new terraDraw.TerraDraw({
-    adapter: new terraDrawMaplibreGlAdapter.TerraDrawMapLibreGLAdapter({ map }),
+    adapter: new terraDrawMaplibreGlAdapter.TerraDrawMapLibreGLAdapter({ map, coordinatePrecision: 9 }),
     modes: [
       new terraDraw.TerraDrawPointMode(),
-      new terraDraw.TerraDrawLineStringMode(),
-      new terraDraw.TerraDrawPolygonMode(),
+      new terraDraw.TerraDrawLineStringMode({ snapping }),
+      new terraDraw.TerraDrawPolygonMode({ snapping }),
       new terraDraw.TerraDrawSelectMode({
         allowManualDeselection: false,
         flags: { point: { feature: { draggable: true } }, linestring: editable, polygon: editable },
@@ -159,6 +207,15 @@ function startDrawing(emit) {
     ],
   });
   draw.start();
+  let scheduled = false;
+  draw.on("change", () => {
+    if (scheduled) return;
+    scheduled = true;
+    requestAnimationFrame(() => {
+      scheduled = false;
+      emit("change", "null");
+    });
+  });
   draw.on("finish", (id, { action }) => {
     if (action !== "draw") return;
     // Hodisa ichida rejim almashtirilmaydi: Terra Draw avval o'z ishini tugatsin.
@@ -170,38 +227,116 @@ function startDrawing(emit) {
   });
 }
 
-export function startDraw(mode) {
+/** Chizishni boshlaydi; `layerId` berilsa, shu qatlam nuqtalariga yopishadi. */
+export function startDraw(mode, layerId) {
   stopDraw();
   draw.setMode(mode);
+  snapTo(layerId);
 }
 
 export function stopDraw() {
   if (!ready) return;
   draw.setMode("static");
   draw.clear();
+  holes.clear();
+  isMultipart = false;
+  snapTo(undefined);
 }
 
-/** Mavjud shaklni tahrirga ochadi. Ko'p qismli yoki teshikli shakl uchun `false` qaytaradi. */
-export function editGeometry(json) {
-  stopDraw();
-  let { type, coordinates } = JSON.parse(json);
-  if (type.startsWith("Multi")) {
-    if (coordinates.length !== 1) return false;
-    type = type.slice(5);
-    [coordinates] = coordinates;
+function snapTo(layerId, featureId) {
+  snapVertices = [];
+  snapSource = layerId === undefined ? null : { layerId, featureId };
+  loadSnapVertices();
+}
+
+async function loadSnapVertices() {
+  const source = snapSource;
+  if (!source || map.getZoom() < SNAP_MIN_ZOOM) {
+    snapVertices = [];
+    return;
   }
-  if (type === "Polygon" && coordinates.length !== 1) return false;
-  const mode = type.toLowerCase();
-  const [result] = draw.addFeatures([{ type: "Feature", geometry: { type, coordinates }, properties: { mode } }]);
-  if (!result?.valid) return false;
+  const bbox = map.getBounds().toArray().flat().join(",");
+  const response = await fetch(`/api/layers/${source.layerId}/features?limit=${SNAP_LIMIT}&bbox=${bbox}`);
+  if (!response.ok || source !== snapSource) return;
+  const { features } = await response.json();
+  const vertices = [];
+  const collect = (value) => {
+    if (typeof value[0] === "number") vertices.push(value);
+    else value.forEach(collect);
+  };
+  for (const { id, geometry } of features) {
+    if (geometry && id !== source.featureId) collect(geometry.coordinates);
+  }
+  snapVertices = vertices;
+}
+
+function nearestVertex({ lng, lat, containerX, containerY }) {
+  const corner = map.unproject([containerX + SNAP_PIXELS, containerY + SNAP_PIXELS]);
+  const [reachX, reachY] = [Math.abs(corner.lng - lng), Math.abs(corner.lat - lat)];
+  let nearest;
+  let shortest = 1;
+  for (const [x, y] of snapVertices) {
+    const distance = Math.hypot((x - lng) / reachX, (y - lat) / reachY);
+    if (distance < shortest) [nearest, shortest] = [[x, y], distance];
+  }
+  return nearest;
+}
+
+/** Mavjud shaklni tahrirga ochadi, ko'p qismli va teshikli bo'lsa ham. */
+export function editGeometry(json, layerId, featureId) {
+  stopDraw();
+  const { type, coordinates } = JSON.parse(json);
+  if (!coordinates) return false;
+  const multi = type.startsWith("Multi");
+  const single = multi ? type.slice(5) : type;
+  const parts = multi ? coordinates : [coordinates];
+  const results = draw.addFeatures(parts.map((part) => ({
+    type: "Feature",
+    geometry: { type: single, coordinates: single === "Polygon" ? [part[0]] : part },
+    properties: { mode: single.toLowerCase() },
+  })));
+  if (!results.every(({ valid }) => valid)) {
+    stopDraw();
+    return false;
+  }
+  if (single === "Polygon") results.forEach(({ id }, index) => holes.set(id, parts[index].slice(1)));
+  isMultipart = parts.length > 1;
   draw.setMode("select");
-  draw.selectFeature(result.id);
+  draw.selectFeature(results[0].id);
+  snapTo(layerId, featureId);
   return true;
 }
 
 /** Chizilgan yoki tahrirlangan shakl, GeoJSON matni. */
 export function currentGeometry() {
-  const shape = draw.getSnapshot().find(({ properties }) =>
-    ["point", "linestring", "polygon"].includes(properties.mode) && !properties.midPoint && !properties.selectionPoint);
-  return shape ? JSON.stringify(shape.geometry) : undefined;
+  const shapes = draw.getSnapshot().filter(({ properties }) =>
+    ["point", "linestring", "polygon"].includes(properties.mode)
+    && !properties.midPoint && !properties.selectionPoint && !properties.snappingPoint);
+  if (!shapes.length) return undefined;
+  const parts = shapes.map(({ id, geometry }) =>
+    geometry.type === "Polygon" ? [...geometry.coordinates, ...(holes.get(id) ?? [])] : geometry.coordinates);
+  const { type } = shapes[0].geometry;
+  return JSON.stringify(isMultipart ? { type: `Multi${type}`, coordinates: parts } : { type, coordinates: parts[0] });
+}
+
+/** 3D ko'rinish uchun xaritani qiyalatadi. */
+export function setTilt(enabled) {
+  map.easeTo({ pitch: enabled ? 55 : 0, bearing: enabled ? -20 : 0, duration: 600 });
+  const action = enabled ? "enable" : "disable";
+  map.dragRotate[action]();
+  map.touchZoomRotate[`${action}Rotation`]();
+}
+
+/** Chop etish uchun rasm va uning yerdagi kengligi, metr. */
+export function snapshot() {
+  return new Promise((resolve) => {
+    // Rasmni faqat chizilgan zahoti olish mumkin: brauzer keyin buferni tozalaydi.
+    map.once("render", () => {
+      const canvas = map.getCanvas();
+      const middle = map.getContainer().clientHeight / 2;
+      const [left, right] = [map.unproject([0, middle]), map.unproject([map.getContainer().clientWidth, middle])];
+      resolve(JSON.stringify({ image: canvas.toDataURL("image/png"), width: left.distanceTo(right), aspect: canvas.width / canvas.height }));
+    });
+    map.triggerRepaint();
+  });
 }

@@ -1,10 +1,18 @@
 //! Geometriyani rasmga chizish. Ko'rinishi veb-xaritadagi (`bridge.js`) bilan bir xil.
 
+use std::collections::HashMap;
+
 use tiny_skia::{Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 use yergis_core::LayerStyle;
 
-use super::{Viewport, wkb};
-use crate::error::{Error, Result};
+use super::Viewport;
+use crate::{
+    error::{Error, Result},
+    wkb,
+};
+
+/// Ranglash ustunidagi qiymat va WKB.
+pub type Shape = (Option<String>, Vec<u8>);
 
 const MAX_EDGE: f32 = 3.0;
 const POINT_EXTRA_RADIUS: f32 = 2.0;
@@ -25,22 +33,19 @@ impl Canvas {
         Ok(Self { pixmap, viewport })
     }
 
-    pub fn draw(&mut self, style: &LayerStyle, shapes: &[Vec<u8>]) {
-        let color = |opacity: f64| {
-            let channel = |start: usize| {
-                style
-                    .color
-                    .get(start..start + 2)
-                    .and_then(|hex| u8::from_str_radix(hex, 16).ok())
-                    .unwrap_or(0)
-            };
-            let mut color = Color::from_rgba8(channel(1), channel(3), channel(5), 255);
-            color.set_alpha(opacity as f32);
-            paint(color)
-        };
-        let (soft, solid) = (color(style.opacity), color(1.0));
+    pub fn draw(&mut self, style: &LayerStyle, shapes: &[Shape]) {
+        let colors: HashMap<&str, &str> = style
+            .category
+            .iter()
+            .flat_map(|category| &category.colors)
+            .map(|entry| (entry.value.as_str(), entry.color.as_str()))
+            .collect();
         let size = style.size as f32;
-        for shape in shapes.iter().filter_map(|bytes| wkb::parse(bytes)) {
+        for (category, bytes) in shapes {
+            let Some(shape) = wkb::parse(bytes) else { continue };
+            let color =
+                category.as_deref().and_then(|value| colors.get(value).copied()).unwrap_or(&style.color);
+            let (soft, solid) = (paint(parse_color(color, style.opacity)), paint(parse_color(color, 1.0)));
             for polygon in &shape.polygons {
                 let Some(path) = self.path(polygon, true) else { continue };
                 self.pixmap.fill_path(&path, &soft, FillRule::EvenOdd, Transform::identity(), None);
@@ -89,6 +94,16 @@ impl Canvas {
         let [width, height] = self.viewport.pixel();
         (((x - west) / width) as f32, ((north - y) / height) as f32)
     }
+}
+
+/// `#rrggbb`; qatlam saqlanayotganda tekshirilgan.
+fn parse_color(text: &str, opacity: f64) -> Color {
+    let channel = |start: usize| {
+        text.get(start..start + 2).and_then(|hex| u8::from_str_radix(hex, 16).ok()).unwrap_or(0)
+    };
+    let mut color = Color::from_rgba8(channel(1), channel(3), channel(5), 255);
+    color.set_alpha(opacity as f32);
+    color
 }
 
 fn paint(color: Color) -> Paint<'static> {

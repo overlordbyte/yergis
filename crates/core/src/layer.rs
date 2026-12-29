@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -85,20 +87,59 @@ pub struct LayerStyle {
     pub opacity: f64,
     /// Chiziq qalinligi yoki nuqta radiusi, piksel.
     pub size: f64,
+    /// Xaritada yozuv bo'lib chiqadigan ustun.
+    pub label_field: Option<String>,
+    /// Ustun qiymatiga qarab ranglash.
+    pub category: Option<CategoryStyle>,
+    /// Poligonni 3D ko'tarish uchun balandlik ustuni, metr.
+    pub height_field: Option<String>,
+}
+
+/// Bitta qatlamdagi ranglar soni.
+pub const MAX_CATEGORIES: usize = 50;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CategoryStyle {
+    pub field: String,
+    pub colors: Vec<CategoryColor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CategoryColor {
+    pub value: String,
+    pub color: String,
+}
+
+fn is_color(text: &str) -> bool {
+    text.strip_prefix('#')
+        .is_some_and(|digits| digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 impl Default for LayerStyle {
     fn default() -> Self {
-        Self { color: "#0e7c86".into(), opacity: 0.6, size: 3.0 }
+        Self {
+            color: "#0e7c86".into(),
+            opacity: 0.6,
+            size: 3.0,
+            label_field: None,
+            category: None,
+            height_field: None,
+        }
     }
 }
 
 impl LayerStyle {
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        let digits = self.color.strip_prefix('#').unwrap_or_default();
-        digits.len() == 6
-            && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
+        let categories = self.category.as_ref().is_none_or(|category| {
+            let values: HashSet<&str> = category.colors.iter().map(|entry| entry.value.as_str()).collect();
+            // Takroriy qiymat xaritadagi ifodani buzadi.
+            values.len() == category.colors.len()
+                && values.len() <= MAX_CATEGORIES
+                && category.colors.iter().all(|entry| is_color(&entry.color))
+        });
+        categories
+            && is_color(&self.color)
             && (0.0..=1.0).contains(&self.opacity)
             && (0.5..=30.0).contains(&self.size)
     }
@@ -125,6 +166,8 @@ pub struct Layer {
     pub can_edit: bool,
     /// Har bir tahrirda oshadi; mijoz tile manzilini shu bilan yangilaydi.
     pub version: i64,
+    /// Umumiy qidiruvda ishlatiladigan ustun.
+    pub search_field: Option<String>,
 }
 
 impl Layer {
@@ -178,6 +221,7 @@ pub struct LayerSettings {
     pub style: LayerStyle,
     pub min_zoom: i32,
     pub max_zoom: i32,
+    pub search_field: Option<String>,
 }
 
 impl From<&Layer> for LayerSettings {
@@ -192,6 +236,7 @@ impl From<&Layer> for LayerSettings {
             style: layer.style.clone(),
             min_zoom: layer.min_zoom,
             max_zoom: layer.max_zoom,
+            search_field: layer.search_field.clone(),
         }
     }
 }
@@ -218,6 +263,33 @@ pub struct Feature {
     /// Faqat bitta obyekt so'ralganda beriladi; tahrirda qaytarib yuboriladi.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
+    /// Kvadrat metr, ellipsoidda hisoblangan. `revision` kabi faqat bitta obyekt uchun.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<f64>,
+    /// Uzunlik yoki perimetr, metr.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SplitRequest {
+    /// Kesuvchi chiziq, GeoJSON.
+    pub line: Value,
+    pub revision: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MergeRequest {
+    pub with: Vec<i64>,
+    pub revision: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub layer_id: i64,
+    pub layer_title: String,
+    pub feature_id: i64,
+    pub text: String,
 }
 
 /// GeoJSON kiritish: `geometry` berilmasa, tahrirda eski geometriya saqlanadi.

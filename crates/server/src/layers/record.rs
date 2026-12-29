@@ -35,6 +35,7 @@ pub struct LayerRecord {
     pub min_zoom: i32,
     pub max_zoom: i32,
     pub version: i64,
+    pub search_field: Option<String>,
     schema_name: Option<String>,
     table_name: Option<String>,
     id_column: Option<String>,
@@ -117,6 +118,7 @@ impl LayerRecord {
             min_zoom: self.min_zoom,
             max_zoom: self.max_zoom,
             version: self.version,
+            search_field: self.search_field,
         }
     }
 

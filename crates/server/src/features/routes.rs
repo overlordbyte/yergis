@@ -5,14 +5,14 @@ use axum::{
         rejection::{JsonRejection, QueryRejection},
     },
     http::StatusCode,
-    routing::get,
+    routing::{get, post},
 };
 use serde::Deserialize;
-use yergis_core::{Feature, FeatureCollection, FeatureInput};
+use yergis_core::{Feature, FeatureCollection, FeatureInput, MergeRequest, SplitRequest};
 
 use super::{
     filter::Filter,
-    store::{self, BoundingBox, Selection},
+    store::{self, BoundingBox, Selection, Shape},
     writer::Writer,
 };
 use crate::{
@@ -26,6 +26,8 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/layers/{id}/features", get(list).post(create))
         .route("/layers/{id}/features/{feature_id}", get(read).put(update).delete(delete))
+        .route("/layers/{id}/features/{feature_id}/split", post(split))
+        .route("/layers/{id}/features/{feature_id}/merge", post(merge))
 }
 
 #[derive(Deserialize)]
@@ -120,4 +122,34 @@ async fn delete(
     writer.delete(feature_id, revision.as_deref()).await?;
     transaction.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn split(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path((id, feature_id)): Path<(i64, i64)>,
+    body: Result<Json<SplitRequest>, JsonRejection>,
+) -> Result<Json<Vec<i64>>> {
+    let source = record::find_editable(&state.pool, &principal, id).await?;
+    let Json(SplitRequest { line, revision }) = body?;
+    let mut transaction = state.pool.begin().await?;
+    let mut writer = Writer { connection: &mut transaction, source: &source, username: principal.username() };
+    let ids = writer.split(feature_id, Shape { geojson: line, srid: WGS84 }, revision.as_deref()).await?;
+    transaction.commit().await?;
+    Ok(Json(ids))
+}
+
+async fn merge(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path((id, feature_id)): Path<(i64, i64)>,
+    body: Result<Json<MergeRequest>, JsonRejection>,
+) -> Result<Json<Feature>> {
+    let source = record::find_editable(&state.pool, &principal, id).await?;
+    let Json(MergeRequest { with, revision }) = body?;
+    let mut transaction = state.pool.begin().await?;
+    let mut writer = Writer { connection: &mut transaction, source: &source, username: principal.username() };
+    writer.merge(feature_id, &with, revision.as_deref()).await?;
+    transaction.commit().await?;
+    Ok(Json(store::find(&state.pool, &source, feature_id).await?))
 }

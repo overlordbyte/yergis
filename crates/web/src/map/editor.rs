@@ -1,8 +1,8 @@
 use leptos::{ev::SubmitEvent, prelude::*};
 use serde_json::{Map, Value};
-use yergis_core::{Field, FieldType};
+use yergis_core::{Field, FieldType, GeometryKind};
 
-use super::{MapState, Selection, history::FeatureHistory};
+use super::{MapState, Selection, Tool, describe_measure, history::FeatureHistory};
 use crate::{
     state::App,
     ui::{ConfirmButton, SelectField, TextField},
@@ -45,15 +45,22 @@ fn Details(selection: Selection) -> impl IntoView {
             view! { <dt>{field.name.clone()}</dt> <dd>{value}</dd> }
         })
         .collect_view();
+    let measured = describe_measure(selection.length, selection.area);
+    let is_point = selection.layer.geometry == Some(GeometryKind::Point);
     let history = selection.id.filter(|_| selection.layer.can_edit).map(|feature_id| {
         let (layer_id, current) = (selection.layer.id, selection.properties.clone());
         view! { <FeatureHistory layer_id feature_id current/> }
     });
     view! {
         <dl>{rows}</dl>
+        {(!measured.is_empty()).then(|| view! { <p class="note measured">{measured}</p> })}
         <Show when=move || selection.layer.can_edit>
             <div class="actions">
                 <button class="primary" on:click=move |_| map.start_editing()>"Tahrirlash"</button>
+                <Show when=move || !is_point>
+                    <button on:click=move |_| map.start_tool(Tool::Split)>"Bo'lish"</button>
+                    <button on:click=move |_| map.start_tool(Tool::Merge)>"Birlashtirish"</button>
+                </Show>
                 <ConfirmButton label="O'chirish" confirm="Rostdan o'chirilsinmi?" on_confirm=move || map.delete()/>
             </div>
         </Show>
@@ -96,9 +103,9 @@ fn EditForm(selection: Selection) -> impl IntoView {
         <form on:submit=submit>
             <p class="note">
                 {if selection.reshaping {
-                    "Shaklni xaritada nuqtalarini surib o'zgartirish mumkin."
+                    "Shaklni xaritada nuqtalarini surib o'zgartirish mumkin. Yaqin qo'shni nuqtaga o'zi yopishadi."
                 } else {
-                    "Bu shakl ko'p qismli yoki teshikli, shuning uchun faqat atributlari tahrirlanadi."
+                    "Bu shaklning faqat atributlari tahrirlanadi."
                 }}
             </p>
             {fields}

@@ -30,6 +30,7 @@ pub fn routes(max_upload: usize) -> Router<AppState> {
         .route("/layers/import", post(import_file).layer(DefaultBodyLimit::max(max_upload)))
         .route("/layers/{id}", patch(update).delete(unpublish))
         .route("/layers/{id}/schema", get(schema))
+        .route("/layers/{id}/values", get(values))
         .route("/layers/{id}/grants", get(grants).put(set_grants))
         .route("/tables", get(tables))
 }
@@ -182,7 +183,8 @@ async fn update(
     sqlx::query(
         "UPDATE yergis.layers SET title = $2, description = $3, parent_id = $4, sort_order = $5,
             visibility = $6, editable = $7 AND table_name IS NOT NULL, style = $8,
-            min_zoom = $9, max_zoom = $10
+            min_zoom = $9, max_zoom = $10, search_field = $11,
+            version = version + 1
          WHERE id = $1",
     )
     .bind(id)
@@ -195,6 +197,7 @@ async fn update(
     .bind(sqlx::types::Json(&settings.style))
     .bind(settings.min_zoom)
     .bind(settings.max_zoom)
+    .bind(settings.search_field.filter(|field| !field.is_empty()))
     .execute(&mut *transaction)
     .await?;
     audit::record(&mut *transaction, principal.username(), "layer.update", title).await?;
@@ -242,6 +245,24 @@ async fn schema(
 ) -> Result<Json<LayerSchema>> {
     let source = record::find(&state.pool, &principal, id).await?.source(&state.pool).await?;
     Ok(Json(crate::features::store::describe(&state.pool, source).await?))
+}
+
+#[derive(Deserialize)]
+struct ValuesQuery {
+    field: String,
+}
+
+/// Ranglash uchun ustundagi eng ko'p uchraydigan qiymatlar.
+async fn values(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<i64>,
+    query: Result<Query<ValuesQuery>, QueryRejection>,
+) -> Result<Json<Vec<String>>> {
+    let Query(ValuesQuery { field }) = query?;
+    let source = record::find(&state.pool, &principal, id).await?.source(&state.pool).await?;
+    let limit = i64::try_from(yergis_core::MAX_CATEGORIES).unwrap_or(i64::MAX);
+    Ok(Json(crate::features::store::values(&state.pool, &source, &field, limit).await?))
 }
 
 async fn grants(

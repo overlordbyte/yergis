@@ -1,9 +1,9 @@
 //! `static/bridge.js` bilan bog'lanish.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wasm_bindgen::prelude::*;
-use yergis_core::{Basemap, GeometryKind, Layer};
+use yergis_core::{Basemap, CategoryStyle, GeometryKind, Layer};
 
 #[wasm_bindgen(raw_module = "./bridge.js")]
 extern "C" {
@@ -15,24 +15,30 @@ extern "C" {
     #[wasm_bindgen(js_name = fitBounds)]
     fn fit_bounds_array(bounds: Vec<f64>);
     #[wasm_bindgen(js_name = startDraw)]
-    fn start_draw_mode(mode: &str);
+    fn start_draw_mode(mode: &str, layer_id: Option<f64>);
     #[wasm_bindgen(js_name = editGeometry)]
-    fn edit_geometry_json(json: &str) -> bool;
+    fn edit_geometry_json(json: &str, layer_id: f64, feature_id: Option<f64>) -> bool;
     #[wasm_bindgen(js_name = currentGeometry)]
     fn current_geometry_json() -> Option<String>;
     #[wasm_bindgen(js_name = stopDraw)]
     pub fn stop_draw();
     pub fn resize();
+    #[wasm_bindgen(js_name = setTilt)]
+    pub fn set_tilt(enabled: bool);
+    #[wasm_bindgen(js_name = snapshot)]
+    async fn snapshot_json() -> JsValue;
 }
 
 /// Xaritadan keladigan hodisalar.
 pub enum MapEvent {
     /// Kursor ostidagi uzunlik, kenglik va masshtab.
     Move([f64; 3]),
-    /// Bosilgan joydagi obyekt: qatlam va obyekt raqami.
-    Click(Option<(i64, i64)>),
+    /// Bosilgan joydagi obyektlar (qatlam va obyekt raqami), eng tepadagisi birinchi.
+    Click(Vec<(i64, i64)>),
     /// Yangi shakl chizib bo'lindi.
     Drawn,
+    /// Chizilayotgan shakl o'zgardi.
+    Change,
 }
 
 impl MapEvent {
@@ -41,6 +47,7 @@ impl MapEvent {
             "move" => serde_json::from_str(payload).ok().map(Self::Move),
             "click" => serde_json::from_str(payload).ok().map(Self::Click),
             "drawn" => Some(Self::Drawn),
+            "change" => Some(Self::Change),
             _ => None,
         }
     }
@@ -69,6 +76,9 @@ struct MapLayer<'a> {
     size: f64,
     min_zoom: i32,
     max_zoom: i32,
+    label_field: Option<&'a str>,
+    height_field: Option<&'a str>,
+    category: Option<&'a CategoryStyle>,
 }
 
 /// Ko'rinadigan qatlamlar, yuqoridan pastga.
@@ -85,6 +95,9 @@ pub fn set_layers<'a>(layers: impl Iterator<Item = &'a Layer>) {
                 size: layer.style.size,
                 min_zoom: layer.min_zoom,
                 max_zoom: layer.max_zoom,
+                label_field: layer.style.label_field.as_deref(),
+                height_field: layer.style.height_field.as_deref(),
+                category: layer.style.category.as_ref(),
             })
         })
         .collect();
@@ -102,17 +115,35 @@ pub fn fit_bounds(bounds: [f64; 4]) {
     fit_bounds_array(bounds.to_vec());
 }
 
-pub fn start_draw(shape: GeometryKind) {
-    start_draw_mode(match shape {
+/// `layer_id` – nuqtalari yopishtiriladigan qatlam.
+pub fn start_draw(shape: GeometryKind, layer_id: Option<i64>) {
+    let mode = match shape {
         GeometryKind::Point | GeometryKind::Mixed => "point",
         GeometryKind::Line => "linestring",
         GeometryKind::Polygon => "polygon",
-    });
+    };
+    // JavaScript soni 2^53 gacha aniq, raqamlar undan ancha kichik.
+    start_draw_mode(mode, layer_id.map(|id| id as f64));
 }
 
-/// Ko'p qismli yoki teshikli shakllar uchun `false`.
-pub fn edit_geometry(geometry: &Value) -> bool {
-    edit_geometry_json(&geometry.to_string())
+/// Shaklni tahrirga ochib bo'lmasa (aralash to'plam), `false`.
+pub fn edit_geometry(geometry: &Value, layer_id: i64, feature_id: Option<i64>) -> bool {
+    edit_geometry_json(&geometry.to_string(), layer_id as f64, feature_id.map(|id| id as f64))
+}
+
+/// Xaritaning hozirgi ko'rinishi.
+#[derive(Clone, PartialEq, Deserialize)]
+pub struct Snapshot {
+    /// `data:` manzilidagi PNG.
+    pub image: String,
+    /// Rasm kengligi yerda, metr.
+    pub width: f64,
+    /// Eni bo'yiga nisbatan.
+    pub aspect: f64,
+}
+
+pub async fn snapshot() -> Option<Snapshot> {
+    serde_json::from_str(&snapshot_json().await.as_string()?).ok()
 }
 
 pub fn current_geometry() -> Option<Value> {

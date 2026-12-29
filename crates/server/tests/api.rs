@@ -689,3 +689,111 @@ async fn users_change_their_own_password(pool: PgPool) {
     assert_eq!(server.get(&other, "/api/auth/me").await.json(), Value::Null);
     server.login("muharrir", "yangi-parol-456").await;
 }
+
+/// Eksport qilingan fayl qayta import qilinganda ma'lumot o'zgarmasligi kerak.
+#[sqlx::test(migrations = false)]
+async fn exports_can_be_imported_back(pool: PgPool) {
+    let server = Server::start(pool).await;
+    let admin = server.admin().await;
+    let layers = server.upload(&admin, "title=Uchastkalar", SHAPEFILE).await.json();
+    let uri = |layer: &Value| format!("/api/layers/{}", layer["id"]);
+    let read = async |layer: &Value| {
+        let mut features =
+            server.get(&admin, &format!("{}/features", uri(layer))).await.json()["features"].clone();
+        // GeoJSON matnida 9 xona, WKB'da to'liq aniqlik: solishtirish uchun yaxlitlaymiz.
+        round(&mut features);
+        features
+    };
+    let original = read(&layers[0]).await;
+    for format in ["geojson", "gpkg", "shp"] {
+        let file = server.get(&admin, &format!("{}/export?format={format}", uri(&layers[0]))).await;
+        assert_eq!(file.status, StatusCode::OK, "{format}");
+        let reply = server.upload(&admin, &format!("title={format}"), &file.body).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{format}: {}", reply.json());
+        assert_eq!(read(&reply.json()[0]).await, original, "{format}");
+    }
+    let excel =
+        server.get(&admin, &format!("{}/export?format=xlsx&filter=MAYDON%3E10", uri(&layers[0]))).await;
+    assert!(excel.body.starts_with(b"PK"));
+    assert_eq!(
+        server.get("", &format!("{}/export?format=xlsx", uri(&layers[0]))).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+fn round(value: &mut Value) {
+    match value {
+        Value::Number(number) if number.is_f64() => {
+            *value = json!((number.as_f64().unwrap() * 1e7).round() / 1e7);
+        }
+        Value::Array(items) => items.iter_mut().for_each(round),
+        Value::Object(fields) => fields.values_mut().for_each(round),
+        _ => {}
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn parcels_are_split_and_merged(pool: PgPool) {
+    let server = Server::start(pool).await;
+    let admin = server.admin().await;
+    let parcel = json!({ "type": "FeatureCollection", "features": [{
+        "type": "Feature", "properties": { "egasi": "Ali" },
+        "geometry": { "type": "Polygon", "coordinates": [[[69.0, 41.0], [69.3, 41.0], [69.3, 41.1], [69.0, 41.1], [69.0, 41.0]]] }
+    }]});
+    let layer = server.post(&admin, "/api/layers/import?title=Yer", parcel).await.json()[0].clone();
+    let base = format!("/api/layers/{}/features", layer["id"]);
+    let before = server.get(&admin, &format!("{base}/1")).await.json();
+
+    let line = |x: f64| json!({ "type": "LineString", "coordinates": [[x, 40.9], [x, 41.2]] });
+    let split = async |x: f64| {
+        let body = json!({ "line": line(x), "revision": before["revision"] });
+        server.post(&admin, &format!("{base}/1/split"), body).await
+    };
+    assert_eq!(split(75.0).await.status, StatusCode::BAD_REQUEST);
+    let ids = split(69.1).await.json();
+    assert_eq!(ids, json!([1, 2]));
+    let (big, small) = (
+        server.get(&admin, &format!("{base}/1")).await.json(),
+        server.get(&admin, &format!("{base}/2")).await.json(),
+    );
+    assert_eq!(small["properties"], before["properties"]);
+    let area = |feature: &Value| feature["area"].as_f64().unwrap_or_else(|| panic!("{feature}"));
+    assert!((area(&big) / area(&small) - 2.0).abs() < 0.001);
+    // Uzun qirraga yangi nuqta qo'shilgani uchun ellipsoiddagi yuza juda oz farq qiladi.
+    let is_same = |a: f64, b: f64| (a / b - 1.0).abs() < 1e-4;
+    assert!(is_same(area(&big) + area(&small), area(&before)));
+
+    // Qo'shni chegaralar 0,1 nanometrga farq qilsa ham, orada tirqish qolmasligi kerak.
+    sqlx::query("UPDATE gis.yer SET geom = ST_Translate(geom, -1e-14, 0) WHERE fid = 2")
+        .execute(&server.pool)
+        .await
+        .unwrap();
+    let merged = server.post(&admin, &format!("{base}/1/merge"), json!({ "with": [2] })).await.json();
+    assert!(is_same(area(&merged), area(&before)));
+    assert!(is_same(merged["length"].as_f64().unwrap(), before["length"].as_f64().unwrap()));
+    assert_eq!(server.get(&admin, &format!("{base}/2")).await.status, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = false)]
+async fn search_respects_settings_and_access(pool: PgPool) {
+    let server = Server::start(pool).await;
+    let admin = server.admin().await;
+    let mut layer = server.cities(&admin).await;
+    assert_eq!(server.get(&admin, "/api/search?q=tosh").await.json(), json!([]));
+    layer["search_field"] = "nomi".into();
+    layer["style"]["category"] =
+        json!({ "field": "nomi", "colors": [{ "value": "Toshkent", "color": "#ff0000" }] });
+    server.set_visibility(&admin, &layer, "restricted").await;
+    let hits = server.get(&admin, "/api/search?q=tosh").await.json();
+    assert_eq!(hits[0]["text"], "Toshkent");
+    assert_eq!(hits.as_array().unwrap().len(), 1);
+    assert_eq!(server.get(&admin, "/api/search?q=%25%25").await.json(), json!([]));
+    assert_eq!(server.get("", "/api/search?q=tosh").await.json(), json!([]));
+
+    let values = server.get(&admin, &format!("/api/layers/{}/values?field=nomi", layer["id"])).await.json();
+    assert_eq!(values, json!(["Samarqand", "Toshkent"]));
+    let png = "/wms?version=1.1.1&request=GetMap&layers=shaharlar&srs=EPSG:4326&bbox=69.19,41.26,69.29,41.36&width=100&height=100";
+    let image = tiny_skia::Pixmap::decode_png(&server.get(&admin, png).await.body).unwrap();
+    let color = image.pixel(50, 50).unwrap();
+    assert!(color.red() > 200 && color.green() < 150, "{color:?}");
+}

@@ -5,6 +5,8 @@ use super::{MapState, editor::display, history::DeletedFeatures};
 use crate::{api, state::App};
 
 const PAGE_SIZE: usize = 100;
+const EXPORTS: [(&str, &str); 4] =
+    [("xlsx", "Excel"), ("shp", "Shapefile"), ("gpkg", "GeoPackage"), ("geojson", "GeoJSON")];
 
 #[component]
 pub fn AttributeTable() -> impl IntoView {
@@ -66,6 +68,11 @@ pub fn AttributeTable() -> impl IntoView {
     // `view!` ichidagi `>=` teg oxiri deb o'qiladi, shuning uchun shartlar tashqarida.
     let is_first = move || offset.get() == 0;
     let is_last = move || offset.get() + PAGE_SIZE >= total();
+    // Fayl ekrandagi filtr bilan chiqadi, lekin bitta sahifa emas, hammasi.
+    let export_url = move |format: &str| {
+        let id = layer_id.get().unwrap_or_default();
+        format!("/api/layers/{id}/export?format={format}&filter={}", api::encode(&filter.get()))
+    };
     let rows = move || data.get().map(|(fields, page)| view! { <Rows fields page layer_id/> });
     view! {
         <section class="attributes">
@@ -81,6 +88,12 @@ pub fn AttributeTable() -> impl IntoView {
                     on:click=move |_| offset.update(|offset| *offset = offset.saturating_sub(PAGE_SIZE))>"Oldingi"</button>
                 <button disabled=is_last
                     on:click=move |_| offset.update(|offset| *offset += PAGE_SIZE)>"Keyingi"</button>
+                <details class="menu">
+                    <summary>"Yuklab olish"</summary>
+                    {EXPORTS.map(|(format, label)| view! {
+                        <a href=move || export_url(format) download>{label}</a>
+                    })}
+                </details>
                 <Show when=move || map.active_layer().is_some_and(|layer| layer.can_edit)>
                     <button aria-pressed=move || deleted.get().to_string()
                         on:click=move |_| deleted.update(|deleted| *deleted = !*deleted)>"O'chirilganlar"</button>

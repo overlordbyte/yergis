@@ -40,6 +40,7 @@ macro_rules! text_enum {
 
 mod access;
 mod layer;
+pub mod measure;
 
 pub use access::*;
 pub use layer::*;

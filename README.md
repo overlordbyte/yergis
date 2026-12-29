@@ -9,8 +9,9 @@ bitta Rust binarida.
 
 ## Imkoniyatlar
 
-- **Xarita:** qatlamlar daraxti, nuqta, chiziq va poligon chizish, shaklni nuqtalaridan surish, atributlar jadvali va filtr
-- **Qatlamlar:** PostGIS jadvalini nashr qilish, Shapefile, GeoPackage va GeoJSON import, bo'sh qatlam yaratish, guruhlar, rang va masshtab
+- **Xarita:** qatlamlar daraxti, nuqta, chiziq va poligon chizish, qo'shni nuqtaga yopishtirish, bo'lish va birlashtirish, masofa va maydon o'lchash, 3D ko'rinish
+- **Ma'lumot:** atributlar jadvali, filtr, umumiy qidiruv, Excel, Shapefile, GeoPackage va GeoJSON eksport, PDF qilib chop etish
+- **Qatlamlar:** PostGIS jadvalini nashr qilish, Shapefile, GeoPackage va GeoJSON import, bo'sh qatlam yaratish, guruhlar, qiymatiga qarab ranglash, yozuvlar
 - **Ruxsatlar:** tayyor va o'zingiz yaratadigan rollar, har bir qatlam uchun ko'rish yoki tahrirlash huquqi, amallar jurnali
 - **Ishonchlilik:** o'zgarishlar tarixi, o'chirilganni tiklash, bir vaqtda tahrirlashdan himoya
 - **Tahlil:** bufer, kesishma, birlashtirish, markaz nuqtalar, qavariq qobiq

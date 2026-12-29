@@ -1,6 +1,7 @@
 use leptos::prelude::*;
+use yergis_core::CategoryColor;
 
-use super::MapState;
+use super::{MapState, search::SearchBox};
 use crate::state::{App, Node, flatten};
 
 #[component]
@@ -10,6 +11,7 @@ pub fn LayerTree() -> impl IntoView {
         Memo::new(move |_| app.layers.with(|layers| app.hidden.with(|hidden| flatten(layers, hidden))));
     view! {
         <aside class="sidebar">
+            <SearchBox/>
             <h2>"Qatlamlar"</h2>
             <ul class="tree">
                 {move || nodes.get().into_iter().map(|node| view! { <TreeRow node/> }).collect_view()}
@@ -32,6 +34,12 @@ fn TreeRow(node: Node) -> impl IntoView {
     let app = App::get();
     let map: MapState = expect_context();
     let Node { layer, depth, shown } = node;
+    let categories = layer.style.category.clone().filter(|_| shown).map(|category| {
+        let row = |entry: CategoryColor| view! {
+            <li><i class="swatch" style=format!("background: {}", entry.color)></i>{entry.value}</li>
+        };
+        view! { <ul class="categories" style=format!("margin-left: {}px", 32 + depth * 18)>{category.colors.into_iter().map(row).collect_view()}</ul> }
+    });
     let id = layer.id;
     let is_group = layer.is_group();
     let toggle = move |_| {
@@ -65,5 +73,6 @@ fn TreeRow(node: Node) -> impl IntoView {
                 }.into_any()
             }}
         </li>
+        {categories}
     }
 }
