@@ -3,7 +3,7 @@
 use leptos::{ev::SubmitEvent, prelude::*};
 use web_sys::HtmlInputElement;
 use yergis_core::{
-    AnalysisRequest, Field, FieldType, GeometryKind, Layer, NewLayer, Operation, SpatialTable,
+    AnalysisRequest, Field, FieldType, GeometryKind, Layer, NewLayer, Operation, RasterFile, SpatialTable,
 };
 
 use super::group_options;
@@ -17,14 +17,16 @@ use crate::{
 enum Method {
     Import,
     Table,
+    Raster,
     Empty,
     Group,
     Analysis,
 }
 
-const METHODS: [(Method, &str); 5] = [
+const METHODS: [(Method, &str); 6] = [
     (Method::Import, "Fayldan"),
     (Method::Table, "Bazadagi jadval"),
+    (Method::Raster, "Rastr"),
     (Method::Empty, "Bo'sh qatlam"),
     (Method::Group, "Guruh"),
     (Method::Analysis, "Tahlil"),
@@ -46,6 +48,7 @@ pub fn CreatePanel() -> impl IntoView {
             {move || match method.get() {
                 Method::Import => view! { <ImportForm/> }.into_any(),
                 Method::Table => view! { <TableForm/> }.into_any(),
+                Method::Raster => view! { <RasterForm/> }.into_any(),
                 Method::Empty => view! { <EmptyForm/> }.into_any(),
                 Method::Group => view! { <GroupForm/> }.into_any(),
                 Method::Analysis => view! { <AnalysisForm/> }.into_any(),
@@ -179,6 +182,50 @@ fn TableForm() -> impl IntoView {
 }
 
 #[component]
+fn RasterForm() -> impl IntoView {
+    let app = App::get();
+    let files = RwSignal::new(None::<Vec<RasterFile>>);
+    let parent = RwSignal::new(String::new());
+    app.run(async move {
+        files.set(Some(api::get("/rasters").await?));
+        Ok(())
+    });
+    let publish = move |file: String| {
+        app.run(async move {
+            let title = file.rsplit_once('.').map_or(file.as_str(), |(stem, _)| stem).to_owned();
+            let input = NewLayer::Raster { title, parent_id: parse_id(&parent.get_untracked()), file };
+            finish(app, api::post("/layers", &input).await?).await
+        });
+    };
+    let row = move |file: RasterFile| {
+        let action = match file.problem {
+            Some(problem) => view! { <small>{problem}</small> }.into_any(),
+            None => {
+                let name = file.name.clone();
+                view! { <button on:click=move |_| publish(name.clone())>"Nashr qilish"</button> }.into_any()
+            }
+        };
+        view! { <tr><td><code>{file.name}</code></td><td>{action}</td></tr> }
+    };
+    view! {
+        <p class="note">
+            "Sun'iy yo'ldosh surati yoki ortofoto (GeoTIFF). Faylni serverdagi YERGIS_RASTER_DIR papkasiga joylang."
+        </p>
+        <ParentField value=parent/>
+        {move || files.get().map(|files| if files.is_empty() {
+            view! { <p class="note">"Papkada TIFF fayl topilmadi."</p> }.into_any()
+        } else {
+            view! {
+                <table>
+                    <thead><tr><th>"Fayl"</th><th></th></tr></thead>
+                    <tbody>{files.into_iter().map(row).collect_view()}</tbody>
+                </table>
+            }.into_any()
+        })}
+    }
+}
+
+#[component]
 fn GroupForm() -> impl IntoView {
     let app = App::get();
     let title = RwSignal::new(String::new());
@@ -295,7 +342,7 @@ fn AnalysisForm() -> impl IntoView {
     let layers = Signal::derive(move || {
         let mut options = vec![(String::new(), "Tanlang".to_owned())];
         app.layers.with(|layers| {
-            let vectors = layers.iter().filter(|layer| !layer.is_group());
+            let vectors = layers.iter().filter(|layer| layer.geometry.is_some());
             options.extend(vectors.map(|layer| (layer.id.to_string(), layer.title.clone())));
         });
         options

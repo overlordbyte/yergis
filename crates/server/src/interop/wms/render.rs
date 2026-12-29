@@ -2,17 +2,25 @@
 
 use std::collections::HashMap;
 
-use tiny_skia::{Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
+use tiny_skia::{
+    Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform,
+};
 use yergis_core::LayerStyle;
 
-use super::Viewport;
 use crate::{
     error::{Error, Result},
+    viewport::Viewport,
     wkb,
 };
 
 /// Ranglash ustunidagi qiymat va WKB.
 pub type Shape = (Option<String>, Vec<u8>);
+
+pub enum Drawing {
+    Shapes(LayerStyle, Vec<Shape>),
+    /// Tayyor rastr va uning shaffofligi.
+    Image(Pixmap, f64),
+}
 
 const MAX_EDGE: f32 = 3.0;
 const POINT_EXTRA_RADIUS: f32 = 2.0;
@@ -33,7 +41,17 @@ impl Canvas {
         Ok(Self { pixmap, viewport })
     }
 
-    pub fn draw(&mut self, style: &LayerStyle, shapes: &[Shape]) {
+    pub fn draw(&mut self, drawing: &Drawing) {
+        match drawing {
+            Drawing::Shapes(style, shapes) => self.draw_shapes(style, shapes),
+            Drawing::Image(image, opacity) => {
+                let paint = PixmapPaint { opacity: *opacity as f32, ..PixmapPaint::default() };
+                self.pixmap.draw_pixmap(0, 0, image.as_ref(), &paint, Transform::identity(), None);
+            }
+        }
+    }
+
+    fn draw_shapes(&mut self, style: &LayerStyle, shapes: &[Shape]) {
         let colors: HashMap<&str, &str> = style
             .category
             .iter()

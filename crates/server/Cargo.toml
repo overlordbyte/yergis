@@ -41,6 +41,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 zip = { version = "9.7.3", default-features = false, features = ["deflate"] }
 rust_xlsxwriter = "0.107.0"
+ldap3 = { version = "0.12.1", default-features = false, features = ["tls-rustls-ring"] }
+roxmltree = "0.21.3"
+jpeg-encoder = "0.7.1"
+tiff = { version = "0.11", features = ["webp"] }
 
 [dev-dependencies]
 http-body-util = "0.1"

@@ -60,7 +60,7 @@ export function resize() {
 /** Bosilgan joydagi obyektlar, eng tepadagisi birinchi. */
 function featuresAt({ x, y }) {
   const box = [[x - CLICK_TOLERANCE, y - CLICK_TOLERANCE], [x + CLICK_TOLERANCE, y + CLICK_TOLERANCE]];
-  const ids = layers.flatMap((layer) => styleLayersOf(layer).map(({ id }) => id));
+  const ids = layers.filter(({ geometry }) => geometry !== "raster").flatMap((layer) => styleLayersOf(layer).map(({ id }) => id));
   return map.queryRenderedFeatures(box, { layers: ids.filter((id) => map.getLayer(id)) })
     // Yozuv nuqtasida obyekt raqami yo'q; uning ostidagi poligon baribir topiladi.
     .filter(({ id }) => id !== undefined);
@@ -106,6 +106,12 @@ function labelOf(layer) {
 
 /** Qatlam ko'rinishi: `{id, name, version, geometry, color, opacity, size, min_zoom, max_zoom}`. */
 function styleLayersOf(layer) {
+  if (layer.geometry === "raster") {
+    return [{
+      id: `layer-${layer.id}-raster`, type: "raster", source: `layer-${layer.id}`,
+      minzoom: layer.min_zoom, maxzoom: layer.max_zoom, paint: { "raster-opacity": layer.opacity },
+    }];
+  }
   const { opacity, size } = layer;
   const color = colorOf(layer);
   const shapes = layer.geometry === "mixed" ? ["polygon", "line", "point"] : [layer.geometry];
@@ -164,10 +170,11 @@ export function setLayers(json) {
   }
   for (const layer of [...next].reverse()) {
     const source = `layer-${layer.id}`;
-    const tiles = [`${location.origin}/tiles/${layer.name}/{z}/{x}/{y}.pbf?v=${layer.version}`];
+    const isRaster = layer.geometry === "raster";
+    const tiles = [`${location.origin}/tiles/${layer.name}/{z}/{x}/{y}?v=${layer.version}`];
     const known = previous.get(layer.id);
     if (!known) {
-      map.addSource(source, { type: "vector", tiles, maxzoom: 22 });
+      map.addSource(source, isRaster ? { type: "raster", tiles, tileSize: 256, maxzoom: 22 } : { type: "vector", tiles, maxzoom: 22 });
       for (const spec of styleLayersOf(layer)) map.addLayer(spec);
     } else {
       if (known.version !== layer.version) map.getSource(source).setTiles(tiles);

@@ -1,5 +1,6 @@
 //! Kirish, sessiya va ruxsatlar.
 
+mod ldap;
 pub mod password;
 pub mod policy;
 mod session;
@@ -50,14 +51,24 @@ pub async fn authenticate(state: &AppState, credentials: Credentials) -> Result<
         return Err(Error::TooManyAttempts);
     }
 
-    let account: Option<(i64, String)> =
-        sqlx::query_as("SELECT id, password_hash FROM yergis.users WHERE username = $1 AND active")
+    let account: Option<Account> =
+        sqlx::query_as("SELECT id, password_hash, active FROM yergis.users WHERE username = $1")
             .bind(&username)
             .fetch_optional(&state.pool)
             .await?;
-    let (user_id, hash) = account.unzip();
-    let matches = password::verify(credentials.password, hash).await?;
-    let Some(user_id) = user_id.filter(|_| matches) else {
+    let user_id = match (&state.config.ldap_url, account) {
+        (_, Some(account)) if !account.active => None,
+        // Mahalliy paroli bor foydalanuvchi LDAP ishlamay qolganda ham kira oladi.
+        (_, Some(Account { id, password_hash: Some(hash), .. })) => {
+            password::verify(credentials.password, Some(hash)).await?.then_some(id)
+        }
+        (Some(url), account) => ldap_login(state, url, &username, &credentials.password, account).await?,
+        (None, _) => {
+            password::verify(credentials.password, None).await?;
+            None
+        }
+    };
+    let Some(user_id) = user_id else {
         state.failed_logins.insert(username, failures + 1).await;
         return Err(Error::InvalidCredentials);
     };
@@ -75,6 +86,43 @@ async fn logout(State(state): State<AppState>, principal: Principal) -> Result<i
     Ok(AppendHeaders([(header::SET_COOKIE, session::expired_cookie(state.config.secure_cookie))]))
 }
 
+#[derive(sqlx::FromRow)]
+struct Account {
+    id: i64,
+    /// LDAP foydalanuvchilarida bo'lmaydi.
+    password_hash: Option<String>,
+    active: bool,
+}
+
+/// LDAP tasdiqlasa, foydalanuvchi birinchi kirishda standart rol bilan yaratiladi.
+async fn ldap_login(
+    state: &AppState,
+    url: &str,
+    username: &str,
+    password: &str,
+    account: Option<Account>,
+) -> Result<Option<i64>> {
+    let template = state.config.ldap_user.as_deref().unwrap_or("{username}");
+    if !ldap::verify(url, template, username, password).await? {
+        return Ok(None);
+    }
+    if let Some(account) = account {
+        return Ok(Some(account.id));
+    }
+    let id: Option<i64> = sqlx::query_scalar(
+        "INSERT INTO yergis.users (username, role_id) SELECT $1, id FROM yergis.roles WHERE name = $2 RETURNING id",
+    )
+    .bind(username)
+    .bind(&state.config.ldap_role)
+    .fetch_optional(&state.pool)
+    .await?;
+    if id.is_none() {
+        return Err(Error::Internal(format!("YERGIS_LDAP_ROLE: «{}» roli yo'q", state.config.ldap_role)));
+    }
+    audit::record(&state.pool, Some(username), "user.create", username).await?;
+    Ok(id)
+}
+
 /// Kirmagan foydalanuvchi uchun `null`.
 async fn me(principal: Principal) -> Json<Option<Profile>> {
     Json(principal.user().map(|user| user.profile.clone()))
@@ -90,11 +138,17 @@ async fn change_password(
     let Json(change) = body?;
     password::check_strength(&change.new)?;
     let username = &user.profile.username;
-    let hash: String = sqlx::query_scalar("SELECT password_hash FROM yergis.users WHERE username = $1")
-        .bind(username)
-        .fetch_one(&state.pool)
-        .await?;
-    if !password::verify(change.current, Some(hash)).await? {
+    let hash: Option<String> =
+        sqlx::query_scalar("SELECT password_hash FROM yergis.users WHERE username = $1")
+            .bind(username)
+            .fetch_one(&state.pool)
+            .await?;
+    if hash.is_none() {
+        return Err(Error::bad_request(
+            "parolingiz tashkilot tizimida (LDAP) saqlanadi, uni o'sha yerda almashtiring",
+        ));
+    }
+    if !password::verify(change.current, hash).await? {
         return Err(Error::bad_request("hozirgi parol noto'g'ri"));
     }
     let hash = password::hash(change.new).await?;

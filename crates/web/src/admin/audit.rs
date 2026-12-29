@@ -41,7 +41,7 @@ fn action_label(action: &str) -> String {
         "role.delete" => "Rolni o'chirdi",
         "group.create" => "Guruh yaratdi",
         "layer.create" => "Bo'sh qatlam yaratdi",
-        "layer.publish" => "Jadvalni nashr qildi",
+        "layer.publish" => "Qatlam nashr qildi",
         "layer.import" => "Qatlam import qildi",
         "layer.update" => "Qatlam sozlamasini o'zgartirdi",
         "layer.grants" => "Qatlam ruxsatini o'zgartirdi",
@@ -49,6 +49,8 @@ fn action_label(action: &str) -> String {
         "feature.create" => "Obyekt qo'shdi",
         "feature.update" => "Obyektni o'zgartirdi",
         "feature.delete" => "Obyektni o'chirdi",
+        "attachment.create" => "Fayl biriktirdi",
+        "attachment.delete" => "Faylni o'chirdi",
         "analysis.run" => "Tahlil bajardi",
         other => other,
     };

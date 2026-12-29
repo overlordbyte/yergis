@@ -48,4 +48,24 @@ pub struct Config {
 
     #[arg(long, env = "YERGIS_BASEMAP_ATTRIBUTION", default_value = "© OpenStreetMap contributors")]
     pub basemap_attribution: String,
+
+    /// GeoTIFF/COG fayllar turadigan papka: ulardan rastr qatlam yaratiladi
+    #[arg(long, env = "YERGIS_RASTER_DIR")]
+    pub raster_dir: Option<PathBuf>,
+
+    /// LDAP yoki Active Directory manzili, masalan `ldaps://ad.tashkilot.uz`
+    #[arg(long, env = "YERGIS_LDAP_URL", requires = "ldap_user")]
+    pub ldap_url: Option<String>,
+
+    /// Kirish nomi shabloni: `uid={username},ou=people,dc=tashkilot,dc=uz` yoki AD uchun `{username}@tashkilot.uz`
+    #[arg(long, env = "YERGIS_LDAP_USER")]
+    pub ldap_user: Option<String>,
+
+    /// LDAP orqali birinchi marta kirgan foydalanuvchiga beriladigan rol
+    #[arg(long, env = "YERGIS_LDAP_ROLE", default_value = "Kuzatuvchi")]
+    pub ldap_role: String,
+
+    /// `/metrics` uchun Bearer token; berilmasa, ko'rsatkichlar yopiq
+    #[arg(long, env = "YERGIS_METRICS_TOKEN", hide_env_values = true)]
+    pub metrics_token: Option<String>,
 }

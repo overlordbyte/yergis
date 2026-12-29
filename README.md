@@ -10,14 +10,15 @@ bitta Rust binarida.
 ## Imkoniyatlar
 
 - **Xarita:** qatlamlar daraxti, nuqta, chiziq va poligon chizish, qo'shni nuqtaga yopishtirish, bo'lish va birlashtirish, masofa va maydon o'lchash, 3D ko'rinish
-- **Ma'lumot:** atributlar jadvali, filtr, umumiy qidiruv, Excel, Shapefile, GeoPackage va GeoJSON eksport, PDF qilib chop etish
+- **Ma'lumot:** atributlar jadvali, filtr, umumiy qidiruv, obyektga fayl biriktirish, Excel, Shapefile, GeoPackage va GeoJSON eksport, PDF qilib chop etish
 - **Qatlamlar:** PostGIS jadvalini nashr qilish, Shapefile, GeoPackage va GeoJSON import, bo'sh qatlam yaratish, guruhlar, qiymatiga qarab ranglash, yozuvlar
 - **Ruxsatlar:** tayyor va o'zingiz yaratadigan rollar, har bir qatlam uchun ko'rish yoki tahrirlash huquqi, amallar jurnali
 - **Ishonchlilik:** o'zgarishlar tarixi, o'chirilganni tiklash, bir vaqtda tahrirlashdan himoya
+- **Rastr:** ortofoto va sun'iy yo'ldosh suratlari (GeoTIFF, COG) istalgan koordinata tizimida, oldindan tayyorlamasdan
 - **Tahlil:** bufer, kesishma, birlashtirish, markaz nuqtalar, qavariq qobiq
-- **Moslik:** ArcGIS REST `FeatureServer` (o'qish va tahrirlash), WMS 1.1.1 va 1.3.0, OGC API – Features, XYZ vector tile
+- **Moslik:** ArcGIS REST `FeatureServer` (o'qish va tahrirlash), WMS 1.1.1 va 1.3.0, WFS 2.0 (o'qish), OGC API – Features, XYZ vector tile
 
-Hozircha yo'q: rastr, 3D sahna, marshrut, WFS, bir nechta serverdan iborat klaster.
+Hozircha yo'q: marshrut, geokodlash, 3D modellar (faqat binoni balandligiga qarab ko'tarish bor), OneID.
 
 ## Ishga tushirish
 
@@ -54,6 +55,11 @@ DATABASE_URL=postgres://foydalanuvchi:parol@localhost/yergis ./target/release/ye
 | `YERGIS_MAX_UPLOAD_MB` | `256` | Import qilinadigan faylning eng katta hajmi |
 | `YERGIS_BASEMAP_FILE` | – | O'z asos xaritangiz (`.mbtiles`) |
 | `YERGIS_BASEMAP_URL` | OpenStreetMap | Raster asos xarita (`{z}/{x}/{y}`); bo'sh qiymat o'chiradi |
+| `YERGIS_RASTER_DIR` | – | GeoTIFF fayllar papkasi |
+| `YERGIS_LDAP_URL` | – | LDAP yoki Active Directory, masalan `ldaps://ad.tashkilot.uz` |
+| `YERGIS_LDAP_USER` | – | Kirish nomi shabloni: `{username}@tashkilot.uz` yoki `uid={username},ou=people,dc=tashkilot,dc=uz` |
+| `YERGIS_LDAP_ROLE` | `Kuzatuvchi` | LDAP orqali birinchi marta kirganlarga beriladigan rol |
+| `YERGIS_METRICS_TOKEN` | – | `/metrics` (Prometheus) uchun Bearer token; berilmasa yopiq |
 | `YERGIS_MAX_CONNECTIONS` | `20` | Baza ulanishlari soni |
 
 ### O'z asos xaritangiz
@@ -74,6 +80,16 @@ Raster (`png`, `jpg`, `webp`) MBTiles ham ishlaydi.
   tizimlar uchun SRID raqamini kiriting. Ma'lumot WGS 84 da saqlanadi, balandlik (Z) saqlanmaydi.
 - **Kirill matni:** kodirovka `.cpg` yoki `.dbf` dan olinadi, ko'rsatilmagan bo'lsa UTF-8 yoki CP1251 deb aniqlanadi.
 
+## Rastr
+
+Faylni `YERGIS_RASTER_DIR` papkasiga joylab, **Boshqaruv → Qatlamlar → Rastr** bo'limida nashr qiling. Katta suratni avval COG qiling:
+
+```sh
+gdal_translate -of COG -co COMPRESS=JPEG kirish.tif chiqish.tif
+```
+
+8 bitli kulrang, RGB va RGBA rasmlar o'qiladi. Faylda EPSG raqami bo'lishi kerak.
+
 ## Boshqa dasturlardan ulanish
 
 | Dastur | Manzil |
@@ -81,6 +97,7 @@ Raster (`png`, `jpg`, `webp`) MBTiles ham ishlaydi.
 | QGIS, GDAL (OGC API – Features) | `http://server/ogc` |
 | ArcGIS Pro, QGIS (FeatureServer) | `http://server/arcgis/rest/services/<qatlam>/FeatureServer` |
 | WMS | `http://server/wms` |
+| WFS | `http://server/wfs` |
 | Vector tile | `http://server/tiles/<qatlam>/{z}/{x}/{y}.pbf` |
 
 ArcGIS Pro'da **Add ArcGIS Server** orqali `http://server/arcgis/rest/services` ni qo'shing va YerGIS login-paroli bilan kiring.
@@ -93,6 +110,11 @@ Boshqa dasturlarda ochiq bo'lmagan qatlamlar uchun `Authorization: Bearer <token
 
 `aholi > 100000 AND nomi LIKE 'A%'` ko'rinishida: `=`, `<>`, `<`, `<=`, `>`, `>=`, `LIKE`, `IN`, `IS NULL`, `AND`, `OR`,
 `NOT` va qavslar. `LIKE` katta-kichik harfni farqlamaydi.
+
+## Bir nechta server
+
+Bir bazaga bir nechta nusxani ulash mumkin: sessiyalar bazada, tile kesh esa qatlam versiyasiga bog'langan. MBTiles va
+GeoTIFF fayllari hamma nusxada bir xil bo'lishi kerak. Kirish urinishlari soni har nusxada alohida sanaladi.
 
 ## Kod tuzilishi
 

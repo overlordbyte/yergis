@@ -15,6 +15,8 @@ use tower::ServiceExt;
 use yergis_server::{AppState, config::Config, db, router};
 
 const ADMIN_PASSWORD: &str = "admin-parol-123";
+const RASTERS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data");
+const METRICS_TOKEN: &str = "metrika";
 const USER_PASSWORD: &str = "oddiy-parol-123";
 
 #[derive(Parser)]
@@ -43,7 +45,16 @@ impl Server {
     async fn start(pool: PgPool) -> Self {
         let pool = db::connect((*pool.connect_options()).clone(), 5).await.unwrap();
         db::prepare(&pool, Some(ADMIN_PASSWORD)).await.unwrap();
-        let config = Arguments::parse_from(["test", "--database-url", "unused"]).config;
+        let config = Arguments::parse_from([
+            "test",
+            "--database-url",
+            "unused",
+            "--metrics-token",
+            METRICS_TOKEN,
+            "--raster-dir",
+            RASTERS,
+        ])
+        .config;
         Self { router: router(AppState::new(pool.clone(), config).unwrap()), pool }
     }
 
@@ -796,4 +807,106 @@ async fn search_respects_settings_and_access(pool: PgPool) {
     let image = tiny_skia::Pixmap::decode_png(&server.get(&admin, png).await.body).unwrap();
     let color = image.pixel(50, 50).unwrap();
     assert!(color.red() > 200 && color.green() < 150, "{color:?}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn attachments_follow_layer_access(pool: PgPool) {
+    let server = Server::start(pool).await;
+    let admin = server.admin().await;
+    let layer = server.cities(&admin).await;
+    let base = format!("/api/layers/{}", layer["id"]);
+    let attach = async |token: &str, name: &str| {
+        let request = Request::post(format!("{base}/features/1/attachments?name={name}"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::from("salom"));
+        server.send(request.unwrap()).await
+    };
+    let file = attach(&admin, "akt%20%E2%84%961.html").await;
+    assert_eq!(file.status, StatusCode::CREATED, "{}", file.json());
+    let uri = format!("{base}/attachments/{}", file.json()["id"]);
+    let request =
+        Request::get(&uri).header(header::AUTHORIZATION, format!("Bearer {admin}")).body(Body::empty());
+    let response = server.router.clone().oneshot(request.unwrap()).await.unwrap();
+    // HTML brauzerda ochilmasligi, faqat yuklanishi kerak.
+    let disposition = response.headers()[header::CONTENT_DISPOSITION].to_str().unwrap();
+    assert_eq!(disposition, "attachment; filename*=UTF-8''akt%20%E2%84%961.html");
+
+    assert_eq!(server.get("", &uri).await.status, StatusCode::NOT_FOUND);
+    server.set_visibility(&admin, &layer, "public").await;
+    assert_eq!(server.get("", &uri).await.body, b"salom");
+    let viewer = server.user(&admin, "kuzatuvchi", VIEWER_ROLE).await;
+    assert_eq!(attach(&viewer, "a.txt").await.status, StatusCode::FORBIDDEN);
+    assert_eq!(attach(&admin, "a%2Fb.txt").await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(server.call(&admin, Method::DELETE, &uri, None).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(server.get(&admin, &format!("{base}/features/1/attachments")).await.json(), json!([]));
+}
+
+#[sqlx::test(migrations = false)]
+async fn wfs_serves_gml_and_json(pool: PgPool) {
+    let server = Server::start(pool).await;
+    let admin = server.admin().await;
+    let layer = server.cities(&admin).await;
+    assert_eq!(
+        server.get("", "/wfs?request=GetFeature&typenames=shaharlar").await.status,
+        StatusCode::NOT_FOUND
+    );
+    server.set_visibility(&admin, &layer, "public").await;
+    let text = async |query: &str| {
+        String::from_utf8(server.get("", &format!("/wfs?service=WFS&version=2.0.0&{query}")).await.body)
+            .unwrap()
+    };
+    assert!(text("request=GetCapabilities").await.contains("<Name>yergis:shaharlar</Name>"));
+    let gml = text("request=GetFeature&typenames=yergis:shaharlar&count=1").await;
+    assert!(
+        gml.contains("numberMatched=\"2\" numberReturned=\"1\"") && gml.contains("startindex=1"),
+        "{gml}"
+    );
+    assert!(gml.contains("<gml:pos srsDimension=\"2\">41.31 69.24</gml:pos>"), "{gml}");
+    let filter = "<Filter><And><BBOX><Envelope><lowerCorner>38 60</lowerCorner><upperCorner>42 70</upperCorner></Envelope></BBOX>\
+        <Or><PropertyIsLike wildCard='*' singleChar='?' escapeChar='!'><ValueReference>nomi</ValueReference><Literal>Tosh*</Literal></PropertyIsLike>\
+        <PropertyIsLessThan><ValueReference>aholi</ValueReference><Literal>10</Literal></PropertyIsLessThan></Or></And></Filter>";
+    let query = serde_urlencoded::to_string([("filter", filter)]).unwrap();
+    let body = text(&format!("request=GetFeature&typenames=shaharlar&{query}")).await;
+    assert!(body.contains("numberMatched=\"1\"") && body.contains("Toshkent"), "{body}");
+    let json = "request=GetFeature&typenames=shaharlar&outputformat=application/json&bbox=39,66,40,67";
+    let body: Value = serde_json::from_str(&text(json).await).unwrap();
+    assert_eq!(body["features"][0]["properties"]["nomi"], "Samarqand");
+    assert_eq!(body["numberMatched"], 1);
+}
+
+#[sqlx::test(migrations = false)]
+async fn metrics_need_a_token(pool: PgPool) {
+    let server = Server::start(pool).await;
+    assert_eq!(server.get("", "/metrics").await.status, StatusCode::UNAUTHORIZED);
+    server.get("", "/api/auth/me").await;
+    let text = String::from_utf8(server.get(METRICS_TOKEN, "/metrics").await.body).unwrap();
+    assert!(text.contains("yergis_http_requests_total{area=\"api\",status=\"2xx\"} 1"), "{text}");
+}
+
+#[sqlx::test(migrations = false)]
+async fn rasters_are_reprojected(pool: PgPool) {
+    let server = Server::start(pool).await;
+    let admin = server.admin().await;
+    assert_eq!(
+        server.get(&admin, "/api/rasters").await.json(),
+        json!([{ "name": "orto.tif", "problem": null }])
+    );
+    let publish =
+        |file: &str| json!({ "source": "raster", "title": "Orto", "parent_id": null, "file": file });
+    assert_eq!(
+        server.post(&admin, "/api/layers", publish("../data/orto.tif")).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let layer = server.post(&admin, "/api/layers", publish("orto.tif")).await;
+    assert_eq!(layer.status, StatusCode::CREATED, "{}", layer.json());
+
+    // UTM dagi fayl WGS 84 rasmda: chap yuqori burchagi qizil kvadrat.
+    let png = server.get(&admin, "/wms?version=1.1.1&request=GetMap&layers=orto&srs=EPSG:4326&bbox=69.2165,41.3325,69.2185,41.3345&width=20&height=20").await;
+    let image = tiny_skia::Pixmap::decode_png(&png.body).unwrap();
+    let color = image.pixel(10, 10).unwrap();
+    assert!(color.red() > 240 && color.green() < 15 && color.blue() < 15, "{color:?}");
+    let tile = server.get(&admin, "/tiles/orto/13/5671/3057").await;
+    assert!(tile.body.starts_with(&[0xFF, 0xD8]) || tile.body.starts_with(b"\x89PNG"));
+    assert_eq!(server.get(&admin, "/tiles/orto/13/0/0").await.status, StatusCode::NO_CONTENT);
+    assert_eq!(server.get("", "/tiles/orto/13/5671/3057").await.status, StatusCode::NOT_FOUND);
 }

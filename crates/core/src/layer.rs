@@ -160,7 +160,8 @@ pub struct Layer {
     pub min_zoom: i32,
     pub max_zoom: i32,
     pub geometry: Option<GeometryKind>,
-    /// `sxema.jadval`; faqat qatlam boshqaruvchilariga ko'rinadi.
+    pub is_raster: bool,
+    /// `sxema.jadval` yoki rastr fayl nomi; faqat qatlam boshqaruvchilariga ko'rinadi.
     pub table: Option<String>,
     /// Joriy foydalanuvchi obyektlarni o'zgartira oladimi.
     pub can_edit: bool,
@@ -173,7 +174,7 @@ pub struct Layer {
 impl Layer {
     #[must_use]
     pub const fn is_group(&self) -> bool {
-        self.geometry.is_none()
+        self.geometry.is_none() && !self.is_raster
     }
 }
 
@@ -199,6 +200,12 @@ pub enum NewLayer {
         schema: String,
         table: String,
         geom_column: String,
+    },
+    /// Serverdagi papkadan GeoTIFF.
+    Raster {
+        title: String,
+        parent_id: Option<i64>,
+        file: String,
     },
     /// Yangi bo'sh jadval yaratish.
     Empty {
@@ -253,6 +260,13 @@ pub struct SpatialTable {
     pub problem: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RasterFile {
+    pub name: String,
+    /// Qatlam qilishga to'sqinlik qiladigan sabab.
+    pub problem: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Feature {
     #[serde(rename = "type")]
@@ -269,6 +283,15 @@ pub struct Feature {
     /// Uzunlik yoki perimetr, metr.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub id: i64,
+    pub name: String,
+    pub mime: String,
+    /// Bayt.
+    pub size: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

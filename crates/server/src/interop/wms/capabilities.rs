@@ -1,25 +1,10 @@
 //! WMS XML hujjatlari.
 
-use crate::layers::LayerRecord;
-
 use super::MAX_SIDE;
-
-const HEADER: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
-
-fn escape(text: &str) -> String {
-    text.chars().fold(String::with_capacity(text.len()), |mut escaped, symbol| {
-        match symbol {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            // XML 1.0 boshqaruv belgilarini umuman qabul qilmaydi.
-            symbol if symbol.is_control() && !symbol.is_whitespace() => {}
-            symbol => escaped.push(symbol),
-        }
-        escaped
-    })
-}
+use crate::{
+    interop::xml::{HEADER, escape},
+    layers::LayerRecord,
+};
 
 pub fn exception(message: &str, legacy: bool) -> String {
     let message = escape(message);
@@ -52,7 +37,8 @@ pub fn document(url: &str, layers: &[LayerRecord], legacy: bool) -> String {
         // Mijozlar ro'yxatni tepadan pastga chizilish tartibi deb ko'rsatadi, bizda ham birinchi – eng tepada.
         .map(|layer| {
             format!(
-                "<Layer queryable=\"1\"><Name>{}</Name><Title>{}</Title><Abstract>{}</Abstract></Layer>",
+                "<Layer queryable=\"{}\"><Name>{}</Name><Title>{}</Title><Abstract>{}</Abstract></Layer>",
+                u8::from(layer.is_vector()),
                 escape(&layer.name),
                 escape(&layer.title),
                 escape(&layer.description),
@@ -81,15 +67,4 @@ pub fn document(url: &str, layers: &[LayerRecord], legacy: bool) -> String {
          <BoundingBox CRS=\"CRS:84\" minx=\"-180\" miny=\"-85\" maxx=\"180\" maxy=\"85\"/>\
          {layers}</Layer></Capability></WMS_Capabilities>"
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::exception;
-
-    #[test]
-    fn messages_cannot_inject_xml() {
-        let xml = exception("<a href=\"x\">\u{1}&", false);
-        assert!(xml.contains("<ServiceException>&lt;a href=&quot;x&quot;&gt;&amp;</ServiceException>"));
-    }
 }

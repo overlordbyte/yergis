@@ -2,7 +2,7 @@ use leptos::{ev::SubmitEvent, prelude::*};
 use serde_json::{Map, Value};
 use yergis_core::{Field, FieldType, GeometryKind};
 
-use super::{MapState, Selection, Tool, describe_measure, history::FeatureHistory};
+use super::{MapState, Selection, Tool, attachments::Attachments, describe_measure, history::FeatureHistory};
 use crate::{
     state::App,
     ui::{ConfirmButton, SelectField, TextField},
@@ -47,6 +47,9 @@ fn Details(selection: Selection) -> impl IntoView {
         .collect_view();
     let measured = describe_measure(selection.length, selection.area);
     let is_point = selection.layer.geometry == Some(GeometryKind::Point);
+    let attachments = selection.id.map(|feature_id| {
+        view! { <Attachments layer_id=selection.layer.id feature_id can_edit=selection.layer.can_edit/> }
+    });
     let history = selection.id.filter(|_| selection.layer.can_edit).map(|feature_id| {
         let (layer_id, current) = (selection.layer.id, selection.properties.clone());
         view! { <FeatureHistory layer_id feature_id current/> }
@@ -64,6 +67,7 @@ fn Details(selection: Selection) -> impl IntoView {
                 <ConfirmButton label="O'chirish" confirm="Rostdan o'chirilsinmi?" on_confirm=move || map.delete()/>
             </div>
         </Show>
+        {attachments}
         {history}
     }
 }

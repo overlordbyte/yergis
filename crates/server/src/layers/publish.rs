@@ -23,7 +23,17 @@ pub struct Registration<'a> {
     pub title: &'a str,
     pub parent_id: Option<i64>,
     pub editable: bool,
-    pub table: Option<TableRef<'a>>,
+    pub data: Data<'a>,
+}
+
+pub enum Data<'a> {
+    Group,
+    Table(TableRef<'a>),
+    /// Fayl nomi va Web Mercator'dagi qamrovi.
+    Raster {
+        file: &'a str,
+        extent: [f64; 4],
+    },
 }
 
 pub struct TableRef<'a> {
@@ -45,37 +55,48 @@ pub async fn register(connection: &mut PgConnection, registration: Registration<
         ensure_group(connection, parent_id).await?;
     }
     // Guruh ma'lumot saqlamaydi, uni yashirish shart emas.
-    let visibility = if registration.table.is_some() { Visibility::Restricted } else { Visibility::Public };
+    let is_group = matches!(registration.data, Data::Group);
+    let visibility = if is_group { Visibility::Public } else { Visibility::Restricted };
     let name = free_layer_name(connection, &slug(title)).await?;
-    let table = registration.table.as_ref();
+    let (table, raster) = match &registration.data {
+        Data::Group => (None, None),
+        Data::Table(table) => (Some(table), None),
+        Data::Raster { file, extent } => (None, Some((*file, extent.as_slice()))),
+    };
+    // Sun'iy yo'ldosh surati shaffof ko'rinmasin.
+    let opacity = if raster.is_some() { 1.0 } else { LayerStyle::default().opacity };
+    let style = LayerStyle { opacity, ..LayerStyle::default() };
     let id = sqlx::query_scalar(
         "INSERT INTO yergis.layers (name, title, parent_id, visibility, editable, style,
-            schema_name, table_name, id_column, geom_column, geometry_type, srid)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
+            schema_name, table_name, id_column, geom_column, geometry_type, srid, raster_path, raster_extent)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id",
     )
     .bind(name)
     .bind(title)
     .bind(registration.parent_id)
     .bind(visibility.as_str())
     .bind(registration.editable)
-    .bind(Json(LayerStyle::default()))
+    .bind(Json(style))
     .bind(table.map(|table| table.schema))
     .bind(table.map(|table| table.table))
     .bind(table.map(|table| table.id_column))
     .bind(table.map(|table| table.geom_column))
     .bind(table.map(|table| table.geometry_type))
     .bind(table.map(|table| table.srid))
+    .bind(raster.map(|(file, _)| file))
+    .bind(raster.map(|(_, extent)| extent))
     .fetch_one(connection)
     .await?;
     Ok(id)
 }
 
 pub async fn ensure_group(connection: &mut PgConnection, id: i64) -> Result<()> {
-    let is_group: Option<bool> =
-        sqlx::query_scalar("SELECT table_name IS NULL FROM yergis.layers WHERE id = $1")
-            .bind(id)
-            .fetch_optional(connection)
-            .await?;
+    let is_group: Option<bool> = sqlx::query_scalar(
+        "SELECT table_name IS NULL AND raster_path IS NULL FROM yergis.layers WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(connection)
+    .await?;
     match is_group {
         Some(true) => Ok(()),
         _ => Err(Error::bad_request("ota tugun mavjud guruh bo'lishi kerak")),

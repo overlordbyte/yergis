@@ -27,7 +27,11 @@ pub fn LayersSection() -> impl IntoView {
                 {move || app.layers.with(|layers| flatten(layers, &HashSet::new())).into_iter().map(|node| {
                     let layer = node.layer;
                     let id = layer.id;
-                    let kind = layer.geometry.map_or("Guruh", |geometry| geometry.label());
+                    let kind = match layer.geometry {
+                        Some(geometry) => geometry.label(),
+                        None if layer.is_raster => "Rastr",
+                        None => "Guruh",
+                    };
                     let visibility = if layer.is_group() { "—" } else { layer.visibility.label() };
                     view! {
                         <tr class:is-active=move || editing.get() == Some(id)>
@@ -57,6 +61,7 @@ fn SettingsForm(layer: Layer, editing: RwSignal<Option<i64>>) -> impl IntoView {
     let roles: Roles = expect_context();
     let id = layer.id;
     let is_group = layer.is_group();
+    let is_vector = layer.geometry.is_some();
     let title = RwSignal::new(layer.title.clone());
     let description = RwSignal::new(layer.description.clone());
     let parent = RwSignal::new(layer.parent_id.map(|id| id.to_string()).unwrap_or_default());
@@ -75,7 +80,7 @@ fn SettingsForm(layer: Layer, editing: RwSignal<Option<i64>>) -> impl IntoView {
     let fields = RwSignal::new(Vec::<Field>::new());
     let grants = RwSignal::new(Vec::<GrantChoice>::new());
 
-    if !is_group {
+    if is_vector {
         app.run(async move {
             let schema: LayerSchema = api::get(&format!("/layers/{id}/schema")).await?;
             fields.set(schema.fields);
@@ -199,21 +204,27 @@ fn SettingsForm(layer: Layer, editing: RwSignal<Option<i64>>) -> impl IntoView {
                     <Show when=move || visibility.get() == Visibility::Restricted.as_str()>
                         <div class="grid">{grant_rows}</div>
                     </Show>
-                    <CheckField label="Tahrirlashga ruxsat (huquqi bor rollar uchun)" value=editable/>
+                    {is_vector.then(|| view! {
+                        <CheckField label="Tahrirlashga ruxsat (huquqi bor rollar uchun)" value=editable/>
+                    })}
                 </fieldset>
                 <fieldset>
                     <legend>"Ko'rinish"</legend>
                     <div class="grid">
-                        <TextField label="Rang" value=color kind="color"/>
                         <TextField label="Shaffoflik (0–1)" value=opacity kind="number"/>
-                        <TextField label="Qalinlik yoki radius, px" value=size kind="number"/>
                         <TextField label="Eng kichik masshtab" value=min_zoom kind="number"/>
                         <TextField label="Eng katta masshtab" value=max_zoom kind="number"/>
-                        <SelectField label="Xaritadagi yozuv" value=label_field options=field_options(false)/>
-                        <SelectField label="3D balandlik, metr" value=height_field options=field_options(true)/>
-                        <SelectField label="Qidiruv ustuni" value=search_field options=field_options(false)/>
+                        {is_vector.then(|| view! {
+                            <TextField label="Rang" value=color kind="color"/>
+                            <TextField label="Qalinlik yoki radius, px" value=size kind="number"/>
+                            <SelectField label="Xaritadagi yozuv" value=label_field options=field_options(false)/>
+                            <SelectField label="3D balandlik, metr" value=height_field options=field_options(true)/>
+                            <SelectField label="Qidiruv ustuni" value=search_field options=field_options(false)/>
+                        })}
                     </div>
-                    <CategoryEditor layer_id=id category options=field_options(false)/>
+                    {is_vector.then(|| view! {
+                        <CategoryEditor layer_id=id category options=field_options(false)/>
+                    })}
                 </fieldset>
             })}
             <div class="actions">

@@ -1,5 +1,6 @@
 //! Xarita sahifasi: qatlamlar daraxti, chizish, obyekt paneli va atributlar jadvali.
 
+mod attachments;
 mod editor;
 mod history;
 mod print;
@@ -73,7 +74,7 @@ impl MapState {
         let id = self.active.get()?;
         self.app
             .layers
-            .with(|layers| layers.iter().find(|layer| layer.id == id && !layer.is_group()).cloned())
+            .with(|layers| layers.iter().find(|layer| layer.id == id && layer.geometry.is_some()).cloned())
     }
 
     fn layer(self, id: i64) -> Option<Layer> {

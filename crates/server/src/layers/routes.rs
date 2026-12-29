@@ -10,18 +10,20 @@ use axum::{
 };
 use serde::Deserialize;
 use sqlx::PgConnection;
-use yergis_core::{Capability, Grant, Layer, LayerSchema, LayerSettings, NewLayer, SpatialTable};
+use yergis_core::{Capability, Grant, Layer, LayerSchema, LayerSettings, NewLayer, RasterFile, SpatialTable};
 
 use super::{
     import,
-    publish::{self, Registration, TableRef},
+    publish::{self, Data, Registration, TableRef},
     record,
 };
 use crate::{
     admin::audit,
     auth::Principal,
     error::{Error, Result},
+    raster,
     state::AppState,
+    viewport::to_degrees,
 };
 
 pub fn routes(max_upload: usize) -> Router<AppState> {
@@ -33,6 +35,7 @@ pub fn routes(max_upload: usize) -> Router<AppState> {
         .route("/layers/{id}/values", get(values))
         .route("/layers/{id}/grants", get(grants).put(set_grants))
         .route("/tables", get(tables))
+        .route("/rasters", get(rasters))
 }
 
 async fn list(State(state): State<AppState>, principal: Principal) -> Result<Json<Vec<Layer>>> {
@@ -45,6 +48,11 @@ async fn tables(State(state): State<AppState>, principal: Principal) -> Result<J
     Ok(Json(publish::unpublished_tables(&state.pool).await?))
 }
 
+async fn rasters(State(state): State<AppState>, principal: Principal) -> Result<Json<Vec<RasterFile>>> {
+    principal.require(Capability::ManageLayers)?;
+    Ok(Json(raster::list(state.config.raster_dir.clone()).await?))
+}
+
 async fn create(
     State(state): State<AppState>,
     principal: Principal,
@@ -55,17 +63,31 @@ async fn create(
     match input {
         NewLayer::Group { title, parent_id } => {
             let mut transaction = state.pool.begin().await?;
-            let registration = Registration { title: &title, parent_id, editable: false, table: None };
+            let registration = Registration { title: &title, parent_id, editable: false, data: Data::Group };
             let id = publish::register(&mut transaction, registration).await?;
             audit::record(&mut *transaction, principal.username(), "group.create", &title).await?;
+            transaction.commit().await?;
+            created(&state, &principal, id).await
+        }
+        NewLayer::Raster { title, parent_id, file } => {
+            let extent = raster::inspect(&state.pool, state.config.raster_dir.as_deref(), &file).await?;
+            let mut transaction = state.pool.begin().await?;
+            let data = Data::Raster { file: &file, extent };
+            let registration = Registration { title: &title, parent_id, editable: false, data };
+            let id = publish::register(&mut transaction, registration).await?;
+            audit::record(&mut *transaction, principal.username(), "layer.publish", &title).await?;
             transaction.commit().await?;
             created(&state, &principal, id).await
         }
         NewLayer::Empty { title, parent_id, geometry, fields } => {
             let mut transaction = state.pool.begin().await?;
             let table = publish::create_table(&mut transaction, &title, geometry, &fields).await?;
-            let registration =
-                Registration { title: &title, parent_id, editable: true, table: Some(table.reference()) };
+            let registration = Registration {
+                title: &title,
+                parent_id,
+                editable: true,
+                data: Data::Table(table.reference()),
+            };
             let id = publish::register(&mut transaction, registration).await?;
             audit::record(&mut *transaction, principal.username(), "layer.create", &title).await?;
             transaction.commit().await?;
@@ -91,7 +113,7 @@ async fn create(
             };
             let mut transaction = state.pool.begin().await?;
             let registration =
-                Registration { title: &title, parent_id, editable: false, table: Some(reference) };
+                Registration { title: &title, parent_id, editable: false, data: Data::Table(reference) };
             let id = publish::register(&mut transaction, registration).await?;
             audit::record(&mut *transaction, principal.username(), "layer.publish", &title).await?;
             transaction.commit().await?;
@@ -128,7 +150,7 @@ async fn import_file(
     sqlx::query("SET LOCAL statement_timeout = '5min'").execute(&mut *transaction).await?;
     let several = datasets.len() > 1;
     let parent_id = if several {
-        let group = Registration { title: &title, parent_id, editable: false, table: None };
+        let group = Registration { title: &title, parent_id, editable: false, data: Data::Group };
         Some(publish::register(&mut transaction, group).await?)
     } else {
         parent_id
@@ -138,7 +160,7 @@ async fn import_file(
         let title = if several { dataset.name.clone() } else { title.clone() };
         let table = import::store(&mut transaction, &title, dataset, srid).await?;
         let registration =
-            Registration { title: &title, parent_id, editable: true, table: Some(table.reference()) };
+            Registration { title: &title, parent_id, editable: true, data: Data::Table(table.reference()) };
         ids.push(publish::register(&mut transaction, registration).await?);
         audit::record(&mut *transaction, principal.username(), "layer.import", &title).await?;
     }
@@ -243,7 +265,15 @@ async fn schema(
     principal: Principal,
     Path(id): Path<i64>,
 ) -> Result<Json<LayerSchema>> {
-    let source = record::find(&state.pool, &principal, id).await?.source(&state.pool).await?;
+    let layer = record::find(&state.pool, &principal, id).await?;
+    if let Some((_, extent)) = layer.raster() {
+        return Ok(Json(LayerSchema {
+            fields: Vec::new(),
+            feature_count: 0,
+            extent: Some(to_degrees(extent)),
+        }));
+    }
+    let source = layer.source(&state.pool).await?;
     Ok(Json(crate::features::store::describe(&state.pool, source).await?))
 }
 

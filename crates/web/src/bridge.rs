@@ -70,7 +70,8 @@ struct MapLayer<'a> {
     id: i64,
     name: &'a str,
     version: i64,
-    geometry: GeometryKind,
+    /// Shakl turi yoki `raster`.
+    geometry: &'static str,
     color: &'a str,
     opacity: f64,
     size: f64,
@@ -86,7 +87,7 @@ pub fn set_layers<'a>(layers: impl Iterator<Item = &'a Layer>) {
     let layers: Vec<MapLayer> = layers
         .filter_map(|layer| {
             Some(MapLayer {
-                geometry: layer.geometry?,
+                geometry: if layer.is_raster { "raster" } else { layer.geometry?.as_str() },
                 id: layer.id,
                 name: &layer.name,
                 version: layer.version,

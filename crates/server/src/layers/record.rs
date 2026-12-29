@@ -16,7 +16,8 @@ const SELECT: &str = "SELECT l.*, g.can_edit AS grant_edit
 
 /// Tartib raqami teng bo'lsa, mayda shakllar tepada: poligon ularni yopib qo'ymasin.
 const ORDER: &str = "ORDER BY l.sort_order,
-    CASE WHEN l.geometry_type LIKE '%POINT' THEN 1 WHEN l.geometry_type LIKE '%LINESTRING' THEN 2 ELSE 3 END,
+    CASE WHEN l.geometry_type LIKE '%POINT' THEN 1 WHEN l.geometry_type LIKE '%LINESTRING' THEN 2
+         WHEN l.raster_path IS NULL THEN 3 ELSE 4 END,
     l.title, l.id";
 
 /// `yergis.layers` yozuvi va joriy rolga berilgan ruxsat.
@@ -42,6 +43,8 @@ pub struct LayerRecord {
     geom_column: Option<String>,
     geometry_type: Option<String>,
     srid: Option<i32>,
+    raster_path: Option<String>,
+    raster_extent: Option<Vec<f64>>,
     grant_edit: Option<bool>,
 }
 
@@ -88,6 +91,11 @@ impl LayerRecord {
         self.geometry_type.is_some()
     }
 
+    /// Rastr fayl nomi va Web Mercator'dagi qamrovi.
+    pub fn raster(&self) -> Option<(&str, [f64; 4])> {
+        Some((self.raster_path.as_deref()?, self.raster_extent.as_deref()?.try_into().ok()?))
+    }
+
     pub fn access(&self, principal: &Principal) -> Access {
         access(
             principal,
@@ -100,12 +108,13 @@ impl LayerRecord {
             (Some(schema), Some(table)) if principal.can(Capability::ManageLayers) => {
                 Some(format!("{schema}.{table}"))
             }
-            _ => None,
+            _ => self.raster_path.clone().filter(|_| principal.can(Capability::ManageLayers)),
         };
         Layer {
             can_edit: self.is_vector() && self.access(principal) == Access::Edit,
             geometry: self.geometry_type.as_deref().map(GeometryKind::from_type_name),
             table,
+            is_raster: self.raster_path.is_some(),
             id: self.id,
             name: self.name,
             title: self.title,

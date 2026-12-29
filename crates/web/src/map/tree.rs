@@ -63,13 +63,15 @@ fn TreeRow(node: Node) -> impl IntoView {
                 view! { <span class="group">{layer.title.clone()}</span> }.into_any()
             } else {
                 view! {
-                    <i class="swatch" style=format!("background: {}", layer.style.color)></i>
+                    <i class="swatch" class:is-raster=layer.is_raster style=format!("background: {}", layer.style.color)></i>
                     <button class="name" title=layer.description.clone()
                         on:click=move |_| map.active.set(Some(id))>{layer.title.clone()}</button>
                     <button class="icon" title="Qatlamga o'tish" aria-label="Qatlamga o'tish"
                         on:click=move |_| map.zoom_to_layer(id)>"⌖"</button>
-                    <button class="icon" title="Atributlar jadvali" aria-label="Atributlar jadvali"
-                        on:click=open_table>"☰"</button>
+                    {(!layer.is_raster).then(|| view! {
+                        <button class="icon" title="Atributlar jadvali" aria-label="Atributlar jadvali"
+                            on:click=open_table>"☰"</button>
+                    })}
                 }.into_any()
             }}
         </li>

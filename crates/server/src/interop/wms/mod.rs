@@ -14,7 +14,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use tokio::task::spawn_blocking;
 
-use self::render::Canvas;
+use self::render::{Canvas, Drawing};
 use super::base_url;
 use crate::{
     auth::Principal,
@@ -26,8 +26,10 @@ use crate::{
         publish::{WEB_MERCATOR, WGS84},
         record,
     },
+    raster,
     sql::ident,
     state::AppState,
+    viewport::Viewport,
 };
 
 const MAX_SIDE: u32 = 4096;
@@ -36,8 +38,6 @@ const MAX_FEATURES: i64 = 100_000;
 /// Rasm chetidagi chiziq va belgilar kesilib qolmasligi uchun zaxira, piksel.
 const MARGIN: f64 = 40.0;
 const CLICK_TOLERANCE: f64 = 5.0;
-const EARTH_RADIUS: f64 = 6_378_137.0;
-const MAX_LATITUDE: f64 = 85.051_128;
 
 /// Kalitlari kichik harfga o'girilgan parametrlar: WMS ularning registrini farqlamaydi.
 struct Parameters(HashMap<String, String>);
@@ -62,74 +62,29 @@ impl Parameters {
     }
 }
 
-/// So'ralgan rasm hududi.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Viewport {
-    /// `[g'arb, janub, sharq, shimol]`, `srid` tizimida.
-    bounds: [f64; 4],
-    srid: i32,
-    width: u32,
-    height: u32,
-}
-
-impl Viewport {
-    fn parse(parameters: &Parameters) -> Result<Self> {
-        let legacy = parameters.is_legacy();
-        let name = parameters.require(if legacy { "srs" } else { "crs" })?.to_uppercase();
-        let srid = match name.as_str() {
-            "EPSG:3857" | "EPSG:900913" => WEB_MERCATOR,
-            "EPSG:4326" | "CRS:84" => WGS84,
-            _ => {
-                return Err(Error::BadRequest(format!(
-                    "{name} qo'llanmaydi: EPSG:3857 yoki EPSG:4326 kerak"
-                )));
-            }
-        };
-        let mut bounds = BoundingBox::parse(parameters.require("bbox")?, srid)?.corners;
-        // WMS 1.3.0 da EPSG:4326 o'qlari teskari: avval kenglik, keyin uzunlik.
-        if !legacy && name == "EPSG:4326" {
-            bounds = [bounds[1], bounds[0], bounds[3], bounds[2]];
+fn parse_viewport(parameters: &Parameters) -> Result<Viewport> {
+    let legacy = parameters.is_legacy();
+    let name = parameters.require(if legacy { "srs" } else { "crs" })?.to_uppercase();
+    let srid = match name.as_str() {
+        "EPSG:3857" | "EPSG:900913" => WEB_MERCATOR,
+        "EPSG:4326" | "CRS:84" => WGS84,
+        _ => {
+            return Err(Error::BadRequest(format!("{name} qo'llanmaydi: EPSG:3857 yoki EPSG:4326 kerak")));
         }
-        let (width, height) = (parameters.number("width")?, parameters.number("height")?);
-        if !(1..=MAX_SIDE).contains(&width) || !(1..=MAX_SIDE).contains(&height) {
-            return Err(Error::BadRequest(format!("rasm o'lchami 1–{MAX_SIDE} piksel bo'lsin")));
-        }
-        if bounds[0] >= bounds[2] || bounds[1] >= bounds[3] {
-            return Err(Error::bad_request("BBOX noto'g'ri"));
-        }
-        Ok(Self { bounds, srid, width, height })
+    };
+    let mut bounds = BoundingBox::parse(parameters.require("bbox")?, srid)?.corners;
+    // WMS 1.3.0 da EPSG:4326 o'qlari teskari: avval kenglik, keyin uzunlik.
+    if !legacy && name == "EPSG:4326" {
+        bounds = [bounds[1], bounds[0], bounds[3], bounds[2]];
     }
-
-    /// Bitta pikselning o'lchami, xarita birligida.
-    fn pixel(&self) -> [f64; 2] {
-        let [west, south, east, north] = self.bounds;
-        [(east - west) / f64::from(self.width), (north - south) / f64::from(self.height)]
+    let (width, height) = (parameters.number("width")?, parameters.number("height")?);
+    if !(1..=MAX_SIDE).contains(&width) || !(1..=MAX_SIDE).contains(&height) {
+        return Err(Error::BadRequest(format!("rasm o'lchami 1–{MAX_SIDE} piksel bo'lsin")));
     }
-
-    fn with_margin(&self, pixels: f64) -> [f64; 4] {
-        let [x, y] = self.pixel().map(|size| size * pixels);
-        let [west, south, east, north] = self.bounds;
-        [west - x, south - y, east + x, north + y]
+    if bounds[0] >= bounds[2] || bounds[1] >= bounds[3] {
+        return Err(Error::bad_request("BBOX noto'g'ri"));
     }
-
-    /// Chegarani Web Mercator'da qaytaradi.
-    fn mercator(&self, bounds: [f64; 4]) -> [f64; 4] {
-        if self.srid == WEB_MERCATOR {
-            return bounds;
-        }
-        let x = |longitude: f64| EARTH_RADIUS * longitude.clamp(-180.0, 180.0).to_radians();
-        let y = |latitude: f64| {
-            EARTH_RADIUS * latitude.clamp(-MAX_LATITUDE, MAX_LATITUDE).to_radians().tan().asinh()
-        };
-        [x(bounds[0]), y(bounds[1]), x(bounds[2]), y(bounds[3])]
-    }
-
-    /// MapLibre'dagi masshtab raqami (512 pikselli tile): qatlam chegaralari veb-xarita bilan bir xil ishlaydi.
-    fn zoom(&self) -> f64 {
-        let [west, _, east, _] = self.mercator(self.bounds);
-        let resolution = (east - west) / f64::from(self.width);
-        (std::f64::consts::TAU * EARTH_RADIUS / 512.0 / resolution).log2()
-    }
+    Ok(Viewport { bounds, srid, width, height })
 }
 
 pub async fn handle(
@@ -174,14 +129,14 @@ async fn describe(
     headers: &HeaderMap,
 ) -> Result<Response> {
     let mut layers = record::list(&state.pool, principal).await?;
-    layers.retain(LayerRecord::is_vector);
+    layers.retain(|layer| layer.is_vector() || layer.raster().is_some());
     let url = format!("{}/wms?", base_url(headers));
     let xml = capabilities::document(&url, &layers, parameters.is_legacy());
     Ok(([(header::CONTENT_TYPE, "text/xml; charset=utf-8")], xml).into_response())
 }
 
 async fn map(state: &AppState, principal: &Principal, parameters: &Parameters) -> Result<Response> {
-    let viewport = Viewport::parse(parameters)?;
+    let viewport = parse_viewport(parameters)?;
     if let Some(format) = parameters.get("format").filter(|format| !format.starts_with("image/png")) {
         return Err(Error::BadRequest(format!("{format} qo'llanmaydi, faqat image/png")));
     }
@@ -195,15 +150,22 @@ async fn map(state: &AppState, principal: &Principal, parameters: &Parameters) -
         if zoom < f64::from(layer.min_zoom) || zoom >= f64::from(layer.max_zoom) {
             continue;
         }
+        if let Some((file, extent)) = layer.raster() {
+            let directory = state.config.raster_dir.as_deref();
+            if let Some(image) = raster::draw(&state.pool, directory, file, extent, viewport).await? {
+                drawings.push(Drawing::Image(image, layer.style.opacity));
+            }
+            continue;
+        }
         let source = layer.source(&state.pool).await?;
         let shapes = shapes(&state.pool, &state.extents, &layer, &source, viewport).await?;
-        drawings.push((layer.style.0, shapes));
+        drawings.push(Drawing::Shapes(layer.style.0, shapes));
     }
     // Chizish protsessorni band qiladi, boshqa so'rovlarni to'xtatib qo'ymasin.
     let png = spawn_blocking(move || {
         let mut canvas = Canvas::new(viewport, background)?;
-        for (style, shapes) in &drawings {
-            canvas.draw(style, shapes);
+        for drawing in &drawings {
+            canvas.draw(drawing);
         }
         canvas.into_png()
     })
@@ -229,7 +191,7 @@ async fn requested_layers(pool: &PgPool, principal: &Principal, names: &str) -> 
     let mut layers = Vec::with_capacity(names.len());
     for name in names {
         let layer = record::find_by_name(pool, principal, name).await?;
-        if !layer.is_vector() {
+        if !layer.is_vector() && layer.raster().is_none() {
             return Err(Error::NotFound);
         }
         layers.push(layer);
@@ -246,7 +208,9 @@ async fn shapes(
     viewport: Viewport,
 ) -> Result<Vec<render::Shape>> {
     let clip = viewport.with_margin(MARGIN);
-    let Some(search_box) = extents.search_box(pool, layer, source, viewport.mercator(clip)).await? else {
+    let Some(search_box) =
+        extents.search_box(pool, layer, source, viewport.mercator_from_local(clip)).await?
+    else {
         return Ok(Vec::new());
     };
     // Ranglash ustuni keyin jadvaldan olib tashlangan bo'lsa, qatlam bitta rangda chiziladi.
@@ -274,7 +238,7 @@ async fn shapes(
 }
 
 async fn feature_info(state: &AppState, principal: &Principal, parameters: &Parameters) -> Result<Response> {
-    let viewport = Viewport::parse(parameters)?;
+    let viewport = parse_viewport(parameters)?;
     let (column, row) = if parameters.is_legacy() { ("x", "y") } else { ("i", "j") };
     let (column, row) = (f64::from(parameters.number(column)?), f64::from(parameters.number(row)?));
     let limit =
@@ -291,6 +255,9 @@ async fn feature_info(state: &AppState, principal: &Principal, parameters: &Para
     let bbox = Some(BoundingBox { corners, srid: viewport.srid });
     let mut found = Vec::new();
     for layer in requested_layers(&state.pool, principal, parameters.require("query_layers")?).await? {
+        if !layer.is_vector() {
+            continue;
+        }
         let source = layer.source(&state.pool).await?;
         let selection = Selection { bbox, limit, ..Selection::default() };
         found.push((layer, store::select(&state.pool, &source, &selection).await?));
@@ -325,7 +292,7 @@ mod tests {
     fn viewport(query: &[(&str, &str)]) -> Result<Viewport> {
         let size = [("width", "200"), ("height", "100")];
         let all = query.iter().chain(&size).map(|(name, value)| ((*name).to_owned(), (*value).to_owned()));
-        Viewport::parse(&Parameters(all.collect()))
+        parse_viewport(&Parameters(all.collect()))
     }
 
     #[test]
@@ -335,13 +302,5 @@ mod tests {
         assert_eq!(bounds(&[("version", "1.3.0"), ("crs", "EPSG:4326"), ("bbox", "37,60,42,70")]), expected);
         assert_eq!(bounds(&[("version", "1.3.0"), ("crs", "CRS:84"), ("bbox", "60,37,70,42")]), expected);
         assert_eq!(bounds(&[("version", "1.1.1"), ("srs", "EPSG:4326"), ("bbox", "60,37,70,42")]), expected);
-    }
-
-    #[test]
-    fn zoom_matches_the_web_map() {
-        let half = std::f64::consts::PI * EARTH_RADIUS;
-        let world =
-            Viewport { bounds: [-half, -half, half, half], srid: WEB_MERCATOR, width: 1024, height: 1024 };
-        assert!((world.zoom() - 1.0).abs() < 1e-9);
     }
 }

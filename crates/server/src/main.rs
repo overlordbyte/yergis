@@ -15,7 +15,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Serverni ishga tushirish
-    Serve(Config),
+    Serve(Box<Config>),
     /// Foydalanuvchi parolini almashtirish va uning sessiyalarini yopish
     ResetPassword {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
@@ -30,7 +30,7 @@ async fn main() -> ExitCode {
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
     let outcome = match Cli::parse().command {
-        Command::Serve(config) => serve(config).await,
+        Command::Serve(config) => serve(*config).await,
         Command::ResetPassword { database_url, username } => {
             db::reset_password(&database_url, &username).await.map(|password| {
                 println!("{username} uchun yangi parol: {password}");

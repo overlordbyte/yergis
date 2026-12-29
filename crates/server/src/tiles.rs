@@ -1,6 +1,10 @@
 //! Mapbox Vector Tile: `PostGIS`da yasaladi, xotirada keshlanadi.
 
-use std::{f64::consts::PI, sync::Arc, time::Duration};
+use std::{
+    f64::consts::PI,
+    sync::{Arc, atomic::Ordering::Relaxed},
+    time::Duration,
+};
 
 use axum::{
     Router,
@@ -13,13 +17,15 @@ use axum::{
 use moka::future::Cache;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use tokio::task::spawn_blocking;
 use yergis_core::{FieldType, GeometryKind};
 
 use crate::{
     auth::Principal,
     error::{Error, Result},
-    extent::{ExtentCache, SearchBox, shared_error},
+    extent::{SearchBox, shared_error},
     layers::{LayerRecord, VectorSource, publish::WEB_MERCATOR, record},
+    raster,
     sql::ident,
     state::AppState,
 };
@@ -33,6 +39,7 @@ const BUFFER: i32 = 128;
 const MARGIN: f64 = BUFFER as f64 / EXTENT as f64;
 const WEB_MERCATOR_HALF: f64 = PI * 6_378_137.0;
 const MIME: &str = "application/vnd.mapbox-vector-tile";
+const JPEG_MAGIC: &[u8] = &[0xFF, 0xD8];
 
 pub fn routes() -> Router<AppState> {
     Router::new().route("/tiles/{layer}/{z}/{x}/{y}", get(tile)).route("/basemap/{z}/{x}/{y}", get(basemap))
@@ -76,6 +83,7 @@ struct CacheKey {
 struct CachedTile {
     body: Bytes,
     etag: Arc<str>,
+    mime: &'static str,
 }
 
 #[derive(Clone)]
@@ -93,34 +101,53 @@ impl TileCache {
         Self(tiles)
     }
 
-    /// Bir tile'ni bir vaqtda ko'p mijoz so'rasa ham, baza bir marta ishlaydi.
-    async fn get(
-        &self,
-        extents: &ExtentCache,
-        pool: &PgPool,
-        layer: &LayerRecord,
-        tile: TileId,
-    ) -> Result<CachedTile> {
+    /// Bir tile'ni bir vaqtda ko'p mijoz so'rasa ham, u bir marta chiziladi.
+    async fn get(&self, state: &AppState, layer: &LayerRecord, tile: TileId) -> Result<CachedTile> {
         let key = CacheKey { layer_id: layer.id, version: layer.version, tile };
         self.0
             .try_get_with(key, async {
-                let source = layer.source(pool).await?;
-                let body = match extents.search_box(pool, layer, &source, tile.bounds(MARGIN)).await? {
-                    Some(search_box) => {
-                        let mut body = render(pool, &source, tile, search_box).await?;
-                        if let Some(field) = label_field(layer, &source) {
-                            body.extend(render_labels(pool, &source, field, tile, search_box).await?);
-                        }
-                        body
-                    }
-                    None => Vec::new(),
+                state.metrics.tile_renders.fetch_add(1, Relaxed);
+                let (body, mime) = match layer.raster() {
+                    Some((file, extent)) => render_raster(state, file, extent, tile).await?,
+                    None => (render_vector(state, layer, tile).await?, MIME),
                 };
                 let etag = format!("\"{}\"", hex::encode(&Sha256::digest(&body)[..12]));
-                Ok(CachedTile { body: body.into(), etag: etag.into() })
+                Ok(CachedTile { body: body.into(), etag: etag.into(), mime })
             })
             .await
             .map_err(shared_error)
     }
+}
+
+async fn render_vector(state: &AppState, layer: &LayerRecord, tile: TileId) -> Result<Vec<u8>> {
+    let pool = &state.pool;
+    let source = layer.source(pool).await?;
+    let Some(search_box) = state.extents.search_box(pool, layer, &source, tile.bounds(MARGIN)).await? else {
+        return Ok(Vec::new());
+    };
+    let mut body = render(pool, &source, tile, search_box).await?;
+    if let Some(field) = label_field(layer, &source) {
+        body.extend(render_labels(pool, &source, field, tile, search_box).await?);
+    }
+    Ok(body)
+}
+
+async fn render_raster(
+    state: &AppState,
+    file: &str,
+    extent: [f64; 4],
+    tile: TileId,
+) -> Result<(Vec<u8>, &'static str)> {
+    let viewport = raster::tile_viewport(tile.bounds(0.0));
+    let directory = state.config.raster_dir.as_deref();
+    let Some(image) = raster::draw(&state.pool, directory, file, extent, viewport).await? else {
+        return Ok((Vec::new(), "image/png"));
+    };
+    let body = spawn_blocking(move || raster::encode(&image))
+        .await
+        .map_err(|error| Error::Internal(error.to_string()))??;
+    let mime = if body.starts_with(JPEG_MAGIC) { "image/jpeg" } else { "image/png" };
+    Ok((body, mime))
 }
 
 async fn tile(
@@ -132,7 +159,8 @@ async fn tile(
     let tile = TileId::parse(&z, &x, &y).ok_or_else(|| Error::bad_request("tile manzili noto'g'ri"))?;
     // Ruxsat har safar tekshiriladi: kesh faqat tile tanasini saqlaydi.
     let layer = record::find_by_name(&state.pool, &principal, &name).await?;
-    let cached = state.tiles.get(&state.extents, &state.pool, &layer, tile).await?;
+    state.metrics.tile_requests.fetch_add(1, Relaxed);
+    let cached = state.tiles.get(&state, &layer, tile).await?;
 
     let caching = [(header::CACHE_CONTROL, "private, no-cache"), (header::ETAG, cached.etag.as_ref())];
     if headers.get(header::IF_NONE_MATCH).is_some_and(|known| known.as_bytes() == cached.etag.as_bytes()) {
@@ -141,7 +169,7 @@ async fn tile(
     if cached.body.is_empty() {
         return Ok((StatusCode::NO_CONTENT, caching).into_response());
     }
-    Ok((caching, [(header::CONTENT_TYPE, MIME)], cached.body).into_response())
+    Ok((caching, [(header::CONTENT_TYPE, cached.mime)], cached.body).into_response())
 }
 
 const GZIP_MAGIC: &[u8] = &[0x1F, 0x8B];

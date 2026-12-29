@@ -15,7 +15,7 @@ use crate::{
     features::store::cast_field,
     layers::{
         VectorSource,
-        publish::{self, GEOM_COLUMN, Registration},
+        publish::{self, Data, GEOM_COLUMN, Registration},
         record,
     },
     sql::ident,
@@ -162,7 +162,7 @@ async fn run(
         title: &request.title,
         parent_id: None,
         editable: true,
-        table: Some(table.reference()),
+        data: Data::Table(table.reference()),
     };
     let id = publish::register(&mut transaction, registration).await?;
     audit::record(&mut *transaction, principal.username(), "analysis.run", &request.title).await?;

@@ -84,7 +84,7 @@ impl Default for Selection {
 }
 
 impl Selection {
-    fn push_where(&self, query: &mut QueryBuilder<'_, Postgres>, source: &VectorSource) {
+    pub fn push_where(&self, query: &mut QueryBuilder<'_, Postgres>, source: &VectorSource) {
         query.push(" WHERE true");
         if let Some(bbox) = self.bbox {
             push_bbox(query, source, bbox);

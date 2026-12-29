@@ -2,7 +2,9 @@
 
 mod arcgis;
 mod ogc;
+mod wfs;
 mod wms;
+mod xml;
 
 use axum::{
     Router,
@@ -28,6 +30,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .nest("/arcgis/rest", arcgis)
         .nest("/arcgis/tokens", arcgis::token_routes())
         .route("/wms", get(wms::handle))
+        .route("/wfs", get(wfs::handle))
         .layer(cors)
 }
 

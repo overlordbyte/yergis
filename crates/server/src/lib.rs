@@ -11,10 +11,13 @@ mod features;
 mod interop;
 mod layers;
 mod mbtiles;
+mod metrics;
+mod raster;
 mod rings;
 mod sql;
 mod state;
 mod tiles;
+mod viewport;
 mod web;
 mod wkb;
 
@@ -22,6 +25,7 @@ use axum::{
     Json, Router,
     extract::DefaultBodyLimit,
     http::{HeaderName, HeaderValue, header},
+    middleware::from_fn_with_state,
     routing::get,
 };
 use tokio::net::TcpListener;
@@ -68,12 +72,14 @@ pub fn router(state: AppState) -> Router {
         .merge(tiles::routes())
         .merge(interop::routes(&state))
         .route("/healthz", get(health))
+        .route("/metrics", get(metrics::report))
         .fallback(web::asset)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(CompressionLayer::new())
         .layer(header_layer(header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY))
         .layer(header_layer(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
         .layer(header_layer(header::REFERRER_POLICY, "strict-origin-when-cross-origin"))
+        .layer(from_fn_with_state(state.clone(), metrics::track))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

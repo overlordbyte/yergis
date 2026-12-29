@@ -28,7 +28,7 @@ pub fn PrintDialog() -> impl IntoView {
         let nodes = app.layers.with(|layers| app.hidden.with(|hidden| flatten(layers, hidden)));
         nodes
             .into_iter()
-            .filter(|node| node.shown && !node.layer.is_group())
+            .filter(|node| node.shown && node.layer.geometry.is_some())
             .map(|node| view! { <LegendEntry layer=node.layer/> })
             .collect_view()
     };
