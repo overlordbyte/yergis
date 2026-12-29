@@ -202,11 +202,28 @@ async fn free_name(connection: &mut PgConnection, base: &str, taken_sql: &str) -
     Ok(candidate)
 }
 
+/// Qatlam nashrdan olinsa ham nomi jadval izohida qoladi.
+pub async fn remember_title(connection: &mut PgConnection, table: &str, title: &str) -> Result<()> {
+    let sql: String =
+        sqlx::query_scalar("SELECT format('COMMENT ON TABLE %I.%I IS %L', $1::text, $2::text, $3::text)")
+            .bind(DATA_SCHEMA)
+            .bind(table)
+            .bind(title)
+            .fetch_one(&mut *connection)
+            .await?;
+    sqlx::query(&sql).execute(connection).await?;
+    Ok(())
+}
+
+/// Sxema, jadval, geometriya ustuni va turi, SRID, birlamchi kalit, izoh.
+type TableRow = (String, String, String, String, i32, Option<String>, Option<String>);
+
 /// Bazadagi, hali nashr qilinmagan geometriyali jadvallar.
 pub async fn unpublished_tables(pool: &PgPool) -> Result<Vec<SpatialTable>> {
-    let rows: Vec<(String, String, String, String, i32, Option<String>)> = sqlx::query_as(
+    let rows: Vec<TableRow> = sqlx::query_as(
         "SELECT g.f_table_schema::text, g.f_table_name::text, g.f_geometry_column::text,
-                g.type::text, g.srid, k.id_column
+                g.type::text, g.srid, k.id_column,
+                obj_description(to_regclass(quote_ident(g.f_table_schema) || '.' || quote_ident(g.f_table_name)))
          FROM geometry_columns g
          LEFT JOIN LATERAL (
             -- Faqat bitta butun sonli ustundan iborat birlamchi kalit.
@@ -228,7 +245,7 @@ pub async fn unpublished_tables(pool: &PgPool) -> Result<Vec<SpatialTable>> {
     .await?;
     let tables = rows
         .into_iter()
-        .map(|(schema, table, geom_column, geometry_type, srid, id_column)| {
+        .map(|(schema, table, geom_column, geometry_type, srid, id_column, comment)| {
             let problem = if id_column.is_none() {
                 Some("butun sonli birlamchi kalit (PRIMARY KEY) yo'q".to_owned())
             } else if srid == 0 {
@@ -236,7 +253,9 @@ pub async fn unpublished_tables(pool: &PgPool) -> Result<Vec<SpatialTable>> {
             } else {
                 None
             };
-            SpatialTable { schema, table, geom_column, geometry_type, srid, problem }
+            // Begona jadval izohi uzun bo'lishi mumkin, nom sifatida faqat o'zimizniki olinadi.
+            let title = comment.filter(|_| schema == DATA_SCHEMA).unwrap_or_else(|| table.clone());
+            SpatialTable { title, schema, table, geom_column, geometry_type, srid, problem }
         })
         .collect();
     Ok(tables)

@@ -7,6 +7,7 @@ use crate::{
     bridge,
     map::{MapState, Tool, describe_measure},
     state::App,
+    ui::grouped,
 };
 
 const SCALES: [f64; 11] = [
@@ -29,19 +30,6 @@ const ZERO_RESOLUTION: f64 = 78_271.516_964;
 
 fn scale_at([_, latitude, zoom]: [f64; 3]) -> f64 {
     ZERO_RESOLUTION * latitude.to_radians().cos() / zoom.exp2() / PIXEL
-}
-
-/// `1234567` → `1 234 567`.
-fn grouped(number: f64) -> String {
-    let digits = format!("{number:.0}");
-    let mut text = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
-            text.push('\u{a0}');
-        }
-        text.push(digit);
-    }
-    text
 }
 
 const fn hint(tool: Option<Tool>) -> &'static str {

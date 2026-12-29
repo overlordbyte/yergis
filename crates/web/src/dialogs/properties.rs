@@ -16,7 +16,7 @@ use crate::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Section {
+pub enum Section {
     Info,
     General,
     Symbology,
@@ -25,12 +25,12 @@ enum Section {
 }
 
 #[component]
-pub fn Properties(id: i64) -> impl IntoView {
+pub fn Properties(id: i64, section: Section) -> impl IntoView {
     let app = App::get();
     let layer =
         Memo::new(move |_| app.layers.with(|layers| layers.iter().find(|layer| layer.id == id).cloned()));
     // Faqat bir marta olinadi: "Qo'llash" dan keyin ro'yxat yangilansa ham ochiq bo'lim yopilib qolmaydi.
-    layer.get_untracked().map(|layer| view! { <SettingsForm layer/> })
+    layer.get_untracked().map(|layer| view! { <SettingsForm layer section/> })
 }
 
 /// Qatlam haqida o'zgarmaydigan ma'lumot va tashqi dasturlar uchun manzillar.
@@ -93,10 +93,10 @@ fn Information(layer: Layer, schema: RwSignal<Option<LayerSchema>>) -> impl Into
 type GrantChoice = (i64, RwSignal<String>);
 
 #[component]
-fn SettingsForm(layer: Layer) -> impl IntoView {
+fn SettingsForm(layer: Layer, #[prop(name = "section")] initial: Section) -> impl IntoView {
     let app = App::get();
     let layout: Layout = expect_context();
-    let current = RwSignal::new(Section::General);
+    let current = RwSignal::new(initial);
     let schema = RwSignal::new(None::<LayerSchema>);
     let id = layer.id;
     let is_group = layer.is_group();

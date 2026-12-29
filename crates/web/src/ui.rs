@@ -75,3 +75,16 @@ pub fn ConfirmButton(
 pub fn parse_id(text: &str) -> Option<i64> {
     text.parse().ok()
 }
+
+/// `1234567` → `1 234 567`.
+pub fn grouped(number: f64) -> String {
+    let digits = format!("{number:.0}");
+    let mut text = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            text.push('\u{a0}');
+        }
+        text.push(digit);
+    }
+    text
+}

@@ -6,6 +6,8 @@ mod properties;
 
 use leptos::prelude::*;
 
+use self::properties::Section;
+
 use crate::{
     icons::Icon,
     login::{LoginDialog, PasswordDialog},
@@ -20,7 +22,8 @@ pub fn Dialogs() -> impl IntoView {
     view! {
         {move || layout.dialog.get().map(|dialog| match dialog {
             Dialog::AddData(source) => view! { <add_data::AddData source/> }.into_any(),
-            Dialog::Properties(id) => view! { <properties::Properties id/> }.into_any(),
+            Dialog::Properties(id) => view! { <properties::Properties id section=Section::General/> }.into_any(),
+            Dialog::Access(id) => view! { <properties::Properties id section=Section::Access/> }.into_any(),
             Dialog::Print => view! { <print::PrintDialog/> }.into_any(),
             Dialog::Password => view! { <PasswordDialog/> }.into_any(),
         })}

@@ -63,6 +63,8 @@ pub enum Source {
 pub enum Dialog {
     AddData(Source),
     Properties(i64),
+    /// Xossalar oynasi, «Ruxsatlar» bo'limi ochiq holda.
+    Access(i64),
     Print,
     Password,
 }

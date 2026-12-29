@@ -116,9 +116,12 @@ async fn create(
                 srid: found.srid,
             };
             let mut transaction = state.pool.begin().await?;
+            // YerGIS'ning o'z jadvali avval ham tahrirlanardi; begona jadvalni ochish – egasining qarori.
+            let editable = found.schema == publish::DATA_SCHEMA;
             let registration =
-                Registration { title: &title, parent_id, editable: false, data: Data::Table(reference) };
+                Registration { title: &title, parent_id, editable, data: Data::Table(reference) };
             let id = publish::register(&mut transaction, registration).await?;
+            search::enable_default(&mut transaction, id).await?;
             audit::record(&mut *transaction, principal.username(), "layer.publish", &title).await?;
             transaction.commit().await?;
             created(&state, &principal, id).await
@@ -165,7 +168,9 @@ async fn import_file(
         let table = import::store(&mut transaction, &title, dataset, srid).await?;
         let registration =
             Registration { title: &title, parent_id, editable: true, data: Data::Table(table.reference()) };
-        ids.push(publish::register(&mut transaction, registration).await?);
+        let id = publish::register(&mut transaction, registration).await?;
+        search::enable_default(&mut transaction, id).await?;
+        ids.push(id);
         audit::record(&mut *transaction, principal.username(), "layer.import", &title).await?;
     }
     transaction.commit().await?;
@@ -286,11 +291,15 @@ async fn unpublish(
 ) -> Result<StatusCode> {
     principal.require(Capability::ManageLayers)?;
     let mut transaction = state.pool.begin().await?;
-    let title: String = sqlx::query_scalar("DELETE FROM yergis.layers WHERE id = $1 RETURNING title")
-        .bind(id)
-        .fetch_optional(&mut *transaction)
-        .await?
-        .ok_or(Error::NotFound)?;
+    let (title, schema, table): (String, Option<String>, Option<String>) =
+        sqlx::query_as("DELETE FROM yergis.layers WHERE id = $1 RETURNING title, schema_name, table_name")
+            .bind(id)
+            .fetch_optional(&mut *transaction)
+            .await?
+            .ok_or(Error::NotFound)?;
+    if let Some(table) = table.filter(|_| schema.as_deref() == Some(publish::DATA_SCHEMA)) {
+        publish::remember_title(&mut transaction, &table, &title).await?;
+    }
     audit::record(&mut *transaction, principal.username(), "layer.unpublish", &title).await?;
     transaction.commit().await?;
     Ok(StatusCode::NO_CONTENT)

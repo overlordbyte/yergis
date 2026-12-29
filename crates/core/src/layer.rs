@@ -259,6 +259,8 @@ pub struct LayerPosition {
 /// Hali nashr qilinmagan PostGIS jadvali.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpatialTable {
+    /// Taklif qilinadigan nom: oldin nashr qilingan bo'lsa, o'shandagisi.
+    pub title: String,
     pub schema: String,
     pub table: String,
     pub geom_column: String,

@@ -120,6 +120,8 @@ fn MapTab() -> impl IntoView {
 
 #[component]
 fn EditTab() -> impl IntoView {
+    let app = App::get();
+    let layout: Layout = expect_context();
     let map: MapState = expect_context();
     // Qatlam turiga to'g'ri kelmaydigan shakl tugmasi o'chiq turadi.
     let draw = move |shape: GeometryKind, icon: Icon, label: &'static str| {
@@ -164,10 +166,17 @@ fn EditTab() -> impl IntoView {
         </Group>
         <p class="ribbon-tip">{move || match (map.active_layer(), no_object.get()) {
             (None, _) => "Chizish uchun chap paneldan qatlam tanlang.",
-            (Some(layer), _) if !layer.can_edit => "Bu qatlamni tahrirlash huquqingiz yo'q yoki tahrir yopiq.",
+            (Some(layer), _) if !layer.can_edit && !app.can(Capability::ManageLayers) => {
+                "Bu qatlamni tahrirlash huquqingiz yo'q. Administratorga murojaat qiling."
+            }
+            (Some(layer), _) if !layer.can_edit => "Bu qatlamda tahrir yopiq. Uni «Ruxsatlar» bo'limida yoqing.",
             (_, true) => "O'zgartirish uchun xaritada obyektni bosing.",
             _ => "",
         }}</p>
+        <Show when=move || app.can(Capability::ManageLayers) && map.active_layer().is_some_and(|layer| !layer.can_edit)>
+            <Command icon=Icon::Lock label="Ruxsatlar" hint="Qatlam ruxsatlarini ochish"
+                run=move || layout.dialog.set(map.active.get_untracked().map(Dialog::Access))/>
+        </Show>
     }
 }
 

@@ -126,7 +126,7 @@ fn TableForm() -> impl IntoView {
     let publish = move |table: SpatialTable| {
         app.run(async move {
             let input = NewLayer::Table {
-                title: table.table.clone(),
+                title: table.title.clone(),
                 parent_id: parse_id(&parent.get_untracked()),
                 schema: table.schema,
                 table: table.table,

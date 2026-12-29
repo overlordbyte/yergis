@@ -137,6 +137,9 @@ pub fn RouteForm() -> impl IntoView {
                 {Icon::Back.view()} "Hamma asboblar"</button>
             <h2>{icon.view()} {name}</h2>
             <p class="note">{about}</p>
+            <Show when=move || lines.with(|lines| lines.len() < 2)>
+                <p class="error">"Yo'llar qatlami yo'q. Avval «Ma'lumot» tugmasi bilan yo'llar chizilgan fayl yuklang."</p>
+            </Show>
             <SelectField label="Yo'llar qatlami" value=layer options=lines/>
             <SelectField label="Tezlik ustuni, km/soat" value=speed options=field_options("Yo'q, eng qisqa yo'l")/>
             <SelectField label="Bir tomonlama harakat ustuni" value=direction options=field_options("Yo'q")/>

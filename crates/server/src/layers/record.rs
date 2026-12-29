@@ -166,6 +166,12 @@ pub async fn list(pool: &PgPool, principal: &Principal) -> Result<Vec<LayerRecor
     Ok(records.into_iter().filter(|record| record.access(principal) >= Access::View).collect())
 }
 
+/// Ruxsat tekshirilmaydi: faqat qatlamni yaratayotgan tranzaksiya ichida.
+pub async fn load(connection: &mut PgConnection, id: i64) -> Result<LayerRecord> {
+    let sql = format!("{SELECT} WHERE l.id = $2");
+    Ok(sqlx::query_as(&sql).bind(None::<i64>).bind(id).fetch_one(connection).await?)
+}
+
 /// Ko'rishga ruxsat bo'lmasa ham `NotFound`: yashirin qatlam borligi bildirilmaydi.
 pub async fn find(pool: &PgPool, principal: &Principal, id: i64) -> Result<LayerRecord> {
     let record = sqlx::query_as(&format!("{SELECT} WHERE l.id = $2"))

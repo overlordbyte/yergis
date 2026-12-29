@@ -21,6 +21,7 @@ use crate::{
     api,
     bridge::{self, MapEvent},
     state::{App, flatten},
+    ui::grouped,
 };
 
 const CONTAINER: &str = "map";
@@ -425,12 +426,19 @@ pub fn MapCanvas() -> impl IntoView {
 }
 
 /// Kichik qiymatlar metrda, kattalari gektar va kilometrda.
+///
+/// Tuman va undan katta hududda gektar o'qib bo'lmaydigan uzun songa aylanadi, shuning uchun u km² da.
 pub fn describe_measure(length: Option<f64>, area: Option<f64>) -> String {
-    let length = length.map(|metres| {
-        if metres < 1_000.0 { format!("{metres:.2} m") } else { format!("{:.3} km", metres / 1_000.0) }
+    let length = length.map(|metres| match metres {
+        ..1_000.0 => format!("{metres:.2} m"),
+        ..100_000.0 => format!("{:.3} km", metres / 1_000.0),
+        _ => format!("{} km", grouped(metres / 1_000.0)),
     });
-    let area = area.map(|square| {
-        if square < 10_000.0 { format!("{square:.2} m²") } else { format!("{:.4} ga", square / 10_000.0) }
+    let area = area.map(|square| match square {
+        ..10_000.0 => format!("{square:.2} m²"),
+        ..10_000_000.0 => format!("{:.4} ga", square / 10_000.0),
+        ..1_000_000_000.0 => format!("{:.2} km²", square / 1_000_000.0),
+        _ => format!("{} km²", grouped(square / 1_000_000.0)),
     });
     match (area, length) {
         (Some(area), Some(length)) => format!("{area}, perimetri {length}"),

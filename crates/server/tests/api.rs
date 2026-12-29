@@ -843,7 +843,8 @@ async fn search_respects_settings_and_access(pool: PgPool) {
     let server = Server::start(pool).await;
     let admin = server.admin().await;
     let mut layer = server.cities(&admin).await;
-    assert_eq!(server.get(&admin, "/api/search?q=tosh").await.json(), json!([]));
+    // «nomi» ustuni importdayoq qidiruvga olinadi.
+    assert_eq!(server.get(&admin, "/api/search?q=tosh").await.json()[0]["text"], "Toshkent");
     layer["search_field"] = "nomi".into();
     layer["style"]["category"] =
         json!({ "field": "nomi", "colors": [{ "value": "Toshkent", "color": "#ff0000" }] });
@@ -1105,4 +1106,22 @@ async fn places_are_found_in_any_script(pool: PgPool) {
         server.get("", "/nominatim/reverse?lat=41.31&lon=69.24").await.json()["error"],
         "Unable to geocode"
     );
+}
+
+#[sqlx::test(migrations = false)]
+async fn republished_layers_keep_their_name(pool: PgPool) {
+    let server = Server::start(pool).await;
+    let admin = server.admin().await;
+    let data = json!({ "type": "FeatureCollection", "features": [point(69.24, 41.31, json!({ "NAME_LANG1": "Ташкент" }))] });
+    let layer =
+        server.post(&admin, "/api/layers/import?title=%C5%9Eapefile%20'1'", data).await.json()[0].clone();
+    assert_eq!(layer["name"], "shapefile_1");
+    server.call(&admin, Method::DELETE, &format!("/api/layers/{}", layer["id"]), None).await;
+    let table = server.get(&admin, "/api/tables").await.json()[0].clone();
+    assert_eq!(table["title"], "Şapefile '1'");
+    let body = json!({ "source": "table", "title": table["title"], "parent_id": null, "schema": table["schema"],
+        "table": table["table"], "geom_column": table["geom_column"] });
+    let again = server.post(&admin, "/api/layers", body).await.json();
+    assert_eq!((&again["title"], &again["can_edit"]), (&json!("Şapefile '1'"), &json!(true)), "{again}");
+    assert_eq!(server.get(&admin, "/api/search?q=toshkent").await.json()[0]["text"], "Ташкент");
 }

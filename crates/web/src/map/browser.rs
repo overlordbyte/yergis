@@ -49,7 +49,7 @@ pub fn Browser() -> impl IntoView {
     let table_entries = move || {
         let row = |table: SpatialTable| {
             let input = NewLayer::Table {
-                title: table.table.clone(),
+                title: table.title.clone(),
                 parent_id: None,
                 schema: table.schema.clone(),
                 table: table.table.clone(),
@@ -57,7 +57,13 @@ pub fn Browser() -> impl IntoView {
             };
             let detail =
                 table.problem.clone().unwrap_or_else(|| format!("{}, {}", table.geometry_type, table.srid));
-            entry(Icon::Table, format!("{}.{}", table.schema, table.table), detail, table.problem, input)
+            entry(
+                Icon::Table,
+                table.title,
+                format!("{}.{} – {detail}", table.schema, table.table),
+                table.problem,
+                input,
+            )
         };
         tables.get().into_iter().map(row).collect_view()
     };

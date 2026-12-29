@@ -313,6 +313,29 @@ async fn fetch(pool: &PgPool, mut query: QueryBuilder<'_, Postgres>) -> Result<V
     Ok(query.build_query_as().fetch_all(&mut *transaction).await?)
 }
 
+/// Yangi qatlamda nomga o'xshash matn ustuni bo'lsa, qidiruvni darhol yoqadi.
+pub async fn enable_default(connection: &mut PgConnection, layer_id: i64) -> Result<()> {
+    let source = record::load(connection, layer_id).await?.source(&mut *connection).await?;
+    let Some(name) = default_field(&source.fields).filter(|_| source.schema == DATA_SCHEMA) else {
+        return Ok(());
+    };
+    rebuild_index(connection, &source, Some(name)).await?;
+    sqlx::query("UPDATE yergis.layers SET search_field = $2 WHERE id = $1")
+        .bind(layer_id)
+        .bind(name)
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
+fn default_field(fields: &[Field]) -> Option<&str> {
+    let texts =
+        || fields.iter().filter(|field| field.kind == FieldType::Text).map(|field| field.name.as_str());
+    ["nom", "name", "title", "manzil", "address", "kadastr", "cad"]
+        .into_iter()
+        .find_map(|start| texts().find(|name| name.to_lowercase().starts_with(start)))
+}
+
 /// Qidiruv ustuni uchun indeks. Faqat `YerGIS` o'zi yaratgan jadvallarda: begona jadvalga tegilmaydi.
 pub async fn rebuild_index(
     connection: &mut PgConnection,
