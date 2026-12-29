@@ -905,8 +905,8 @@ async fn rasters_are_reprojected(pool: PgPool) {
     let image = tiny_skia::Pixmap::decode_png(&png.body).unwrap();
     let color = image.pixel(10, 10).unwrap();
     assert!(color.red() > 240 && color.green() < 15 && color.blue() < 15, "{color:?}");
-    let tile = server.get(&admin, "/tiles/orto/13/5671/3057").await;
+    let tile = server.get(&admin, "/tiles/orto/13/5671/3062").await;
     assert!(tile.body.starts_with(&[0xFF, 0xD8]) || tile.body.starts_with(b"\x89PNG"));
     assert_eq!(server.get(&admin, "/tiles/orto/13/0/0").await.status, StatusCode::NO_CONTENT);
-    assert_eq!(server.get("", "/tiles/orto/13/5671/3057").await.status, StatusCode::NOT_FOUND);
+    assert_eq!(server.get("", "/tiles/orto/13/5671/3062").await.status, StatusCode::NOT_FOUND);
 }
