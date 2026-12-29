@@ -3,6 +3,7 @@ import { mapStyle } from "./basemap.js";
 
 /* global maplibregl, terraDraw, terraDrawMaplibreGlAdapter */
 
+const HOME = { center: [64.5, 41.4], zoom: 5 };
 const HIGHLIGHT = "yergis-highlight";
 const HIGHLIGHT_COLOR = "#e9b44c";
 const CLICK_TOLERANCE = 5;
@@ -28,15 +29,15 @@ export function init(container, basemap, emit) {
   map = new maplibregl.Map({
     container,
     style: mapStyle(JSON.parse(basemap)),
-    center: [64.5, 41.4],
-    zoom: 5,
+    ...HOME,
     maxZoom: 22,
     dragRotate: false,
     pitchWithRotate: false,
   });
   map.touchZoomRotate.disableRotation();
-  map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
-  map.addControl(new maplibregl.ScaleControl(), "bottom-right");
+  // Panellar ochilib-yopilganda xarita o'lchamini o'zi moslaydi.
+  new ResizeObserver(() => map.resize()).observe(map.getContainer());
+  map.addControl(new maplibregl.ScaleControl(), "bottom-left");
 
   map.on("load", () => {
     addHighlight();
@@ -45,12 +46,59 @@ export function init(container, basemap, emit) {
     if (pendingLayers) setLayers(pendingLayers);
     map.on("moveend", loadSnapVertices);
   });
-  map.on("mousemove", ({ lngLat }) => emit("move", JSON.stringify([lngLat.lng, lngLat.lat, map.getZoom()])));
+  map.on("mousemove", ({ lngLat }) => emit("move", JSON.stringify([lngLat.lng, lngLat.lat])));
+  const reportView = () => {
+    const { lng, lat } = map.getCenter();
+    emit("view", JSON.stringify([lng, lat, map.getZoom()]));
+  };
+  map.on("move", reportView);
+  map.on("load", reportView);
+  map.on("moveend", rememberView);
   map.on("click", ({ point }) => {
     if (!ready || draw.getMode() !== "static") return;
     const hits = featuresAt(point).map(({ source, id }) => [Number(source.slice(6)), id]);
     emit("click", JSON.stringify(hits));
   });
+}
+
+/** Ko'rilgan joylar tarixi: "Oldingi" va "Keyingi" tugmalari uchun. */
+let visited = [];
+let current = -1;
+let isTravelling = false;
+
+function rememberView() {
+  if (isTravelling) {
+    isTravelling = false;
+    return;
+  }
+  visited = [...visited.slice(0, current + 1), { center: map.getCenter(), zoom: map.getZoom() }].slice(-50);
+  current = visited.length - 1;
+}
+
+export function travel(step) {
+  const target = visited[current + step];
+  if (!target) return;
+  current += step;
+  isTravelling = true;
+  map.easeTo({ ...target, duration: 300 });
+}
+
+export function zoomBy(steps) {
+  map.easeTo({ zoom: map.getZoom() + steps, duration: 250 });
+}
+
+export function home() {
+  map.easeTo({ ...HOME, duration: 500 });
+}
+
+export function setBasemap(shown) {
+  const apply = () => {
+    for (const { id, source } of map.getStyle().layers) {
+      if (source === "basemap") map.setLayoutProperty(id, "visibility", shown ? "visible" : "none");
+    }
+  };
+  if (map.isStyleLoaded()) apply();
+  else map.once("load", apply);
 }
 
 export function resize() {

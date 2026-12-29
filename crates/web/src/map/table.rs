@@ -1,11 +1,11 @@
 use leptos::{ev::SubmitEvent, prelude::*};
 use yergis_core::{FeatureCollection, Field, LayerSchema};
 
-use super::{MapState, editor::display, history::DeletedFeatures};
-use crate::{api, state::App};
+use super::{MapState, history::DeletedFeatures, object::display};
+use crate::{api, icons::Icon, state::App};
 
 const PAGE_SIZE: usize = 100;
-const EXPORTS: [(&str, &str); 4] =
+pub const EXPORTS: [(&str, &str); 4] =
     [("xlsx", "Excel"), ("shp", "Shapefile"), ("gpkg", "GeoPackage"), ("geojson", "GeoJSON")];
 
 #[component]
@@ -13,7 +13,7 @@ pub fn AttributeTable() -> impl IntoView {
     let app = App::get();
     let map: MapState = expect_context();
     let draft = RwSignal::new(String::new());
-    let deleted = RwSignal::new(false);
+    let deleted = map.deleted_open;
     let filter = RwSignal::new(String::new());
     let offset = RwSignal::new(0_usize);
     let data = RwSignal::new(None::<(Vec<Field>, FeatureCollection)>);
@@ -26,7 +26,6 @@ pub fn AttributeTable() -> impl IntoView {
         draft.set(String::new());
         filter.set(String::new());
         offset.set(0);
-        deleted.set(false);
     });
     Effect::new(move || {
         let Some((id, _)) = source.get() else { return };
@@ -90,15 +89,15 @@ pub fn AttributeTable() -> impl IntoView {
                     on:click=move |_| offset.update(|offset| *offset += PAGE_SIZE)>"Keyingi"</button>
                 <details class="menu">
                     <summary>"Yuklab olish"</summary>
-                    {EXPORTS.map(|(format, label)| view! {
+                    <div>{EXPORTS.map(|(format, label)| view! {
                         <a href=move || export_url(format) download>{label}</a>
-                    })}
+                    })}</div>
                 </details>
                 <Show when=move || map.active_layer().is_some_and(|layer| layer.can_edit)>
                     <button aria-pressed=move || deleted.get().to_string()
                         on:click=move |_| deleted.update(|deleted| *deleted = !*deleted)>"O'chirilganlar"</button>
                 </Show>
-                <button class="icon" aria-label="Jadvalni yopish" on:click=move |_| map.table_open.set(false)>"✕"</button>
+                <button class="icon" aria-label="Jadvalni yopish" on:click=move |_| map.table_open.set(false)>{Icon::Close.view()}</button>
             </header>
             <div class="scroll">
                 {move || match layer_id.get().filter(|_| deleted.get()) {

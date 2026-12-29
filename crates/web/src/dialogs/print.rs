@@ -2,9 +2,9 @@
 
 use leptos::prelude::*;
 
-use super::MapState;
 use crate::{
     bridge::{self, Snapshot},
+    shell::layout::Layout,
     state::{App, flatten},
     ui::TextField,
 };
@@ -17,7 +17,7 @@ const PRINTED_ASPECT: f64 = 277.0 / 155.0;
 #[component]
 pub fn PrintDialog() -> impl IntoView {
     let app = App::get();
-    let map: MapState = expect_context();
+    let layout: Layout = expect_context();
     let title = RwSignal::new("Xarita".to_owned());
     let picture = RwSignal::new(None::<Snapshot>);
     app.run(async move {
@@ -50,7 +50,7 @@ pub fn PrintDialog() -> impl IntoView {
                 <div class="print-controls">
                     <TextField label="Sarlavha" value=title/>
                     <button class="primary" on:click=print>"Chop etish yoki PDF"</button>
-                    <button on:click=move |_| map.print_open.set(false)>"Yopish"</button>
+                    <button on:click=move |_| layout.dialog.set(None)>"Yopish"</button>
                 </div>
                 <article class="sheet">
                     <h1>{title}</h1>
@@ -67,7 +67,7 @@ pub fn PrintDialog() -> impl IntoView {
 
 /// Qatlam rangi yoki toifalari.
 #[component]
-pub fn LegendEntry(layer: yergis_core::Layer) -> impl IntoView {
+fn LegendEntry(layer: yergis_core::Layer) -> impl IntoView {
     let categories = layer.style.category.map(|category| {
         category
             .colors

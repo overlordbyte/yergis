@@ -2,7 +2,7 @@ use leptos::prelude::*;
 use serde_json::{Map, Value};
 use yergis_core::{HistoryAction, HistoryEntry};
 
-use super::{MapState, editor::display};
+use super::{MapState, object::display};
 use crate::{api, state::App};
 
 /// Tanlangan obyekt tarixi. Ochilgandagina yuklanadi.

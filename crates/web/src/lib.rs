@@ -4,8 +4,11 @@ mod admin;
 mod api;
 mod app;
 mod bridge;
+mod dialogs;
+mod icons;
 mod login;
 mod map;
+mod shell;
 mod state;
 mod ui;
 

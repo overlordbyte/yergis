@@ -7,6 +7,19 @@ bitta Rust binarida.
 
 ![Xarita, atributlar jadvali va obyekt paneli](docs/xarita.png)
 
+## Oyna tuzilishi
+
+QGIS yoki ArcGIS Pro bilan ishlagan odam buyruqlarni o'rgangan joyidan topadi:
+
+- **Tepada** lenta: Xarita, Tahrirlash, Tahlil, Ko'rinish, Boshqaruv. Har kim faqat huquqi bor varaqlarni ko'radi
+- **Chapda** Qatlamlar (surib tartiblash, o'ng tugma menyusi) va Brauzer (bazadagi jadvallar, rastr fayllar)
+- **O'ngda** tanlangan obyekt va tahlil asboblari
+- **Pastda** atributlar jadvali, uning tagida koordinata, masshtab va proyeksiya
+
+Panellar kengligi suriladi, yopiladi va eslab qolinadi. Yorug' va qorong'i mavzu bor.
+
+![Qatlam xossalari oynasi](docs/boshqaruv.png)
+
 ## Imkoniyatlar
 
 - **Xarita:** qatlamlar daraxti, nuqta, chiziq va poligon chizish, qo'shni nuqtaga yopishtirish, bo'lish va birlashtirish, masofa va maydon o'lchash, 3D ko'rinish
@@ -82,7 +95,7 @@ Raster (`png`, `jpg`, `webp`) MBTiles ham ishlaydi.
 
 ## Rastr
 
-Faylni `YERGIS_RASTER_DIR` papkasiga joylab, **Boshqaruv → Qatlamlar → Rastr** bo'limida nashr qiling. Katta suratni avval COG qiling:
+Faylni `YERGIS_RASTER_DIR` papkasiga joylab, chap tomondagi **Brauzer** panelida + tugmasi bilan nashr qiling. Katta suratni avval COG qiling:
 
 ```sh
 gdal_translate -of COG -co COMPRESS=JPEG kirish.tif chiqish.tif

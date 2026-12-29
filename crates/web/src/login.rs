@@ -1,7 +1,7 @@
 use leptos::{ev::SubmitEvent, prelude::*};
 use yergis_core::{Credentials, PasswordChange};
 
-use crate::{api, state::App, ui::TextField};
+use crate::{api, shell::layout::Layout, state::App, ui::TextField};
 
 #[component]
 pub fn LoginDialog() -> impl IntoView {
@@ -33,7 +33,7 @@ pub fn LoginDialog() -> impl IntoView {
         });
     };
     view! {
-        <div class="overlay" on:keydown=move |event| if event.key() == "Escape" { app.login_open.set(false) }>
+        <div class="overlay">
             <form class="dialog" role="dialog" aria-label="Tizimga kirish" on:submit=submit>
                 <h2>"Tizimga kirish"</h2>
                 <TextField label="Login" value=username autocomplete="username"/>
@@ -49,8 +49,9 @@ pub fn LoginDialog() -> impl IntoView {
 }
 
 #[component]
-pub fn PasswordDialog(open: RwSignal<bool>) -> impl IntoView {
+pub fn PasswordDialog() -> impl IntoView {
     let app = App::get();
+    let layout: Layout = expect_context();
     let current = RwSignal::new(String::new());
     let new = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
@@ -60,7 +61,7 @@ pub fn PasswordDialog(open: RwSignal<bool>) -> impl IntoView {
             let change = PasswordChange { current: current.get_untracked(), new: new.get_untracked() };
             match api::post_unit("/auth/password", &change).await {
                 Ok(()) => {
-                    open.set(false);
+                    layout.dialog.set(None);
                     app.notify("Parol almashtirildi");
                 }
                 Err(message) => error.set(Some(message)),
@@ -69,7 +70,7 @@ pub fn PasswordDialog(open: RwSignal<bool>) -> impl IntoView {
         });
     };
     view! {
-        <div class="overlay" on:keydown=move |event| if event.key() == "Escape" { open.set(false) }>
+        <div class="overlay">
             <form class="dialog" role="dialog" aria-label="Parolni almashtirish" on:submit=submit>
                 <h2>"Parolni almashtirish"</h2>
                 <TextField label="Hozirgi parol" value=current kind="password" autocomplete="current-password"/>
@@ -77,7 +78,7 @@ pub fn PasswordDialog(open: RwSignal<bool>) -> impl IntoView {
                 {move || error.get().map(|text| view! { <p class="error" role="alert">{text}</p> })}
                 <div class="actions">
                     <button type="submit" class="primary">"Almashtirish"</button>
-                    <button type="button" on:click=move |_| open.set(false)>"Bekor qilish"</button>
+                    <button type="button" on:click=move |_| layout.dialog.set(None)>"Bekor qilish"</button>
                 </div>
             </form>
         </div>

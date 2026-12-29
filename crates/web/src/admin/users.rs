@@ -1,7 +1,6 @@
 use leptos::{ev::SubmitEvent, prelude::*};
 use yergis_core::{NewUser, User, UserPatch};
 
-use super::Roles;
 use crate::{
     api,
     state::App,
@@ -34,7 +33,6 @@ pub fn UsersSection() -> impl IntoView {
 #[component]
 fn UserRow(user: User, changed: Callback<()>) -> impl IntoView {
     let app = App::get();
-    let roles: Roles = expect_context();
     let id = user.id;
     let password = RwSignal::new(String::new());
     let patch = move |patch: UserPatch| {
@@ -57,7 +55,7 @@ fn UserRow(user: User, changed: Callback<()>) -> impl IntoView {
                 <select aria-label=format!("{} roli", user.username) on:change:target=move |event| {
                     patch(UserPatch { role_id: parse_id(&event.target().value()), ..UserPatch::default() });
                 }>
-                    {move || roles.options().into_iter().map(|(key, text)| {
+                    {move || app.role_options().into_iter().map(|(key, text)| {
                         let selected = key == user.role_id.to_string();
                         view! { <option value=key selected=selected>{text}</option> }
                     }).collect_view()}
@@ -82,14 +80,13 @@ fn UserRow(user: User, changed: Callback<()>) -> impl IntoView {
 #[component]
 fn NewUserForm(changed: Callback<()>) -> impl IntoView {
     let app = App::get();
-    let roles: Roles = expect_context();
     let username = RwSignal::new(String::new());
     let full_name = RwSignal::new(String::new());
     let password = RwSignal::new(String::new());
     let role = RwSignal::new(String::new());
     let options = Signal::derive(move || {
         let mut options = vec![(String::new(), "Tanlang".to_owned())];
-        options.extend(roles.options());
+        options.extend(app.role_options());
         options
     });
     let submit = move |event: SubmitEvent| {

@@ -1,7 +1,6 @@
 use leptos::{ev::SubmitEvent, prelude::*};
 use yergis_core::{Capability, Role, RoleInput};
 
-use super::Roles;
 use crate::{
     api,
     state::App,
@@ -10,14 +9,14 @@ use crate::{
 
 #[component]
 pub fn RolesSection() -> impl IntoView {
-    let roles: Roles = expect_context();
+    let app = App::get();
     let editing = RwSignal::new(None::<Role>);
     view! {
         <h1>"Rollar"</h1>
         <table>
             <thead><tr><th>"Nomi"</th><th>"Imkoniyatlari"</th><th></th></tr></thead>
             <tbody>
-                {move || roles.0.get().into_iter().map(|role| {
+                {move || app.roles.get().into_iter().map(|role| {
                     let capabilities: Vec<_> = role.capabilities.iter().map(|item| item.label()).collect();
                     let capabilities =
                         if capabilities.is_empty() { "Faqat ko'rish".to_owned() } else { capabilities.join(", ") };
@@ -45,7 +44,6 @@ pub fn RolesSection() -> impl IntoView {
 #[component]
 fn RoleForm(role: Option<Role>, editing: RwSignal<Option<Role>>) -> impl IntoView {
     let app = App::get();
-    let roles: Roles = expect_context();
     let id = role.as_ref().map(|role| role.id);
     let name = RwSignal::new(role.as_ref().map(|role| role.name.clone()).unwrap_or_default());
     let choices: Vec<(Capability, RwSignal<bool>)> = Capability::ALL
@@ -71,7 +69,7 @@ fn RoleForm(role: Option<Role>, editing: RwSignal<Option<Role>>) -> impl IntoVie
             app.notify(&format!("«{}» roli saqlandi", saved.name));
             editing.set(None);
             name.try_set(String::new());
-            roles.reload().await
+            app.reload_roles().await
         });
     };
     let delete = move || {
@@ -80,7 +78,7 @@ fn RoleForm(role: Option<Role>, editing: RwSignal<Option<Role>>) -> impl IntoVie
                 api::delete(&format!("/roles/{id}")).await?;
             }
             editing.set(None);
-            roles.reload().await
+            app.reload_roles().await
         });
     };
     view! {

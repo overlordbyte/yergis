@@ -44,6 +44,7 @@ fn action_label(action: &str) -> String {
         "layer.publish" => "Qatlam nashr qildi",
         "layer.import" => "Qatlam import qildi",
         "layer.update" => "Qatlam sozlamasini o'zgartirdi",
+        "layer.order" => "Qatlamlar tartibini o'zgartirdi",
         "layer.grants" => "Qatlam ruxsatini o'zgartirdi",
         "layer.unpublish" => "Nashrdan oldi",
         "feature.create" => "Obyekt qo'shdi",

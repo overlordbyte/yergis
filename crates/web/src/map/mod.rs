@@ -1,12 +1,13 @@
-//! Xarita sahifasi: qatlamlar daraxti, chizish, obyekt paneli va atributlar jadvali.
+//! Xarita va uning holati: tanlash, chizish, o'lchash.
 
 mod attachments;
-mod editor;
+pub mod browser;
+pub mod contents;
 mod history;
-mod print;
-mod search;
-mod table;
-mod tree;
+pub mod object;
+pub mod search;
+pub mod table;
+pub mod toolbox;
 
 use leptos::prelude::*;
 use serde_json::{Map, Value};
@@ -20,9 +21,6 @@ use crate::{
     bridge::{self, MapEvent},
     state::{App, flatten},
 };
-use editor::FeaturePanel;
-use table::AttributeTable;
-use tree::LayerTree;
 
 const CONTAINER: &str = "map";
 
@@ -65,11 +63,40 @@ pub struct MapState {
     pub selection: RwSignal<Option<Selection>>,
     pub tool: RwSignal<Option<Tool>>,
     pub measure: RwSignal<Option<Measure>>,
-    pub print_open: RwSignal<bool>,
     pub table_open: RwSignal<bool>,
+    /// Jadvalda o'chirilgan obyektlar ko'rsatilyaptimi.
+    pub deleted_open: RwSignal<bool>,
+    pub basemap_shown: RwSignal<bool>,
+    pub tilted: RwSignal<bool>,
+    /// Kursor ostidagi uzunlik va kenglik.
+    pub cursor: RwSignal<Option<[f64; 2]>>,
+    /// Xarita markazi va masshtabi.
+    pub view: RwSignal<Option<[f64; 3]>>,
 }
 
 impl MapState {
+    pub fn provide(app: App) -> Self {
+        let map = Self {
+            app,
+            active: RwSignal::new(None),
+            selection: RwSignal::new(None),
+            tool: RwSignal::new(None),
+            measure: RwSignal::new(None),
+            table_open: RwSignal::new(false),
+            deleted_open: RwSignal::new(false),
+            basemap_shown: RwSignal::new(true),
+            tilted: RwSignal::new(false),
+            cursor: RwSignal::new(None),
+            view: RwSignal::new(None),
+        };
+        provide_context(map);
+        map
+    }
+
+    pub fn active_layer_untracked(self) -> Option<Layer> {
+        untrack(|| self.active_layer())
+    }
+
     pub fn active_layer(self) -> Option<Layer> {
         let id = self.active.get()?;
         self.app
@@ -192,7 +219,10 @@ impl MapState {
             }
             return;
         }
-        match hits.first() {
+        // Qatlamlar ustma-ust tushsa, panelda tanlangan qatlamning obyekti ustun turadi.
+        let active = self.active.get_untracked();
+        let hit = hits.iter().find(|(layer_id, _)| Some(*layer_id) == active).or(hits.first());
+        match hit {
             Some((layer_id, feature_id)) => self.select(*layer_id, *feature_id, false),
             None => self.close(),
         }
@@ -323,29 +353,21 @@ fn bounds(geometry: &Value) -> Option<[f64; 4]> {
 }
 
 #[component]
-pub fn MapPage() -> impl IntoView {
+pub fn MapCanvas() -> impl IntoView {
     let app = App::get();
-    let map = MapState {
-        app,
-        active: RwSignal::new(None),
-        selection: RwSignal::new(None),
-        tool: RwSignal::new(None),
-        measure: RwSignal::new(None),
-        print_open: RwSignal::new(false),
-        table_open: RwSignal::new(false),
-    };
-    provide_context(map);
-    let cursor = RwSignal::new(None::<[f64; 3]>);
+    let map: MapState = expect_context();
     let created = RwSignal::new(false);
 
     app.run(async move {
         let config: ClientConfig = api::get("/config").await?;
         let on_event = move |event| match event {
-            MapEvent::Move(position) => cursor.set(Some(position)),
+            MapEvent::Move(position) => map.cursor.set(Some(position)),
+            MapEvent::View(view) => map.view.set(Some(view)),
             MapEvent::Click(hits) => map.on_click(&hits),
             MapEvent::Drawn => map.on_drawn(),
             MapEvent::Change => map.on_change(),
         };
+        app.version.set(format!("YerGIS {}", config.version));
         app.attribution
             .set(config.basemap.as_ref().map(|basemap| basemap.attribution.clone()).unwrap_or_default());
         bridge::create_map(CONTAINER, config.basemap.as_ref(), on_event);
@@ -369,25 +391,18 @@ pub fn MapPage() -> impl IntoView {
         }
     });
     Effect::new(move || {
-        map.table_open.track();
-        request_animation_frame(bridge::resize);
+        let is_shown = map.basemap_shown.get();
+        if created.get() {
+            bridge::set_basemap(is_shown);
+        }
     });
-
-    view! {
-        <div class="workspace">
-            <LayerTree/>
-            <section class="stage">
-                <div id=CONTAINER class="map"></div>
-                <DrawToolbar/>
-                <output class="cursor">
-                    {move || cursor.get().map(|[x, y, zoom]| format!("{y:.5}, {x:.5}   z{zoom:.1}"))}
-                </output>
-            </section>
-            <FeaturePanel/>
-            <Show when=move || map.table_open.get() && map.active_layer().is_some()><AttributeTable/></Show>
-            <Show when=move || map.print_open.get()><print::PrintDialog/></Show>
-        </div>
-    }
+    Effect::new(move || {
+        let is_tilted = map.tilted.get();
+        if created.get() {
+            bridge::set_tilt(is_tilted);
+        }
+    });
+    view! { <div id=CONTAINER class="map"></div> }
 }
 
 /// Kichik qiymatlar metrda, kattalari gektar va kilometrda.
@@ -401,66 +416,5 @@ pub fn describe_measure(length: Option<f64>, area: Option<f64>) -> String {
     match (area, length) {
         (Some(area), Some(length)) => format!("{area}, perimetri {length}"),
         (area, length) => area.or(length).unwrap_or_default(),
-    }
-}
-
-#[component]
-fn DrawToolbar() -> impl IntoView {
-    let map: MapState = expect_context();
-    let tilted = RwSignal::new(false);
-    let shapes = move || {
-        let layer = map.active_layer().filter(|layer| layer.can_edit)?;
-        Some(match layer.geometry? {
-            GeometryKind::Mixed => vec![GeometryKind::Point, GeometryKind::Line, GeometryKind::Polygon],
-            kind => vec![kind],
-        })
-    };
-    let button = move |tool: Tool, label: String| {
-        view! {
-            <button aria-pressed=move || (map.tool.get() == Some(tool)).to_string()
-                on:click=move |_| map.start_tool(tool)>{label}</button>
-        }
-    };
-    let hint = move || {
-        let text = match map.tool.get()? {
-            Tool::Draw(GeometryKind::Point | GeometryKind::Mixed) => "Xaritada joyni bosing",
-            Tool::Draw(GeometryKind::Line) | Tool::Measure(GeometryKind::Line) => {
-                "Nuqtalarni bosing, oxirgi nuqtani yana bosib tugating"
-            }
-            Tool::Draw(GeometryKind::Polygon) | Tool::Measure(_) => {
-                "Burchaklarni bosing, birinchi nuqtani bosib yoping"
-            }
-            Tool::Split => "Obyektni kesib o'tadigan chiziq chizing, oxirgi nuqtani yana bosib tugating",
-            Tool::Merge => "Qo'shiladigan obyektni bosing",
-        };
-        Some(text)
-    };
-    let measured = move || {
-        map.measure.get().map(|Measure { length, area }| {
-            // Chiziq ham, poligon ham "yuza" beradi; chiziqniki ma'nosiz.
-            let is_area = area > 0.0;
-            format!("≈ {}", describe_measure(Some(length), is_area.then_some(area)))
-        })
-    };
-    let toggle_tilt = move |_| {
-        tilted.update(|tilted| *tilted = !*tilted);
-        bridge::set_tilt(tilted.get_untracked());
-    };
-    view! {
-        <div class="toolbar">
-            {move || shapes().map(|shapes| {
-                let buttons = shapes.into_iter().map(|shape| button(Tool::Draw(shape), format!("{} chizish", shape.label())));
-                buttons.collect_view()
-            })}
-            {button(Tool::Measure(GeometryKind::Line), "Masofa".into())}
-            {button(Tool::Measure(GeometryKind::Polygon), "Maydon".into())}
-            <button aria-pressed=move || tilted.get().to_string() on:click=toggle_tilt>"3D"</button>
-            <button on:click=move |_| map.print_open.set(true)>"Chop etish"</button>
-            {move || measured().map(|text| view! { <output class="hint measure">{text}</output> })}
-            {move || hint().map(|text| view! {
-                <button on:click=move |_| map.stop_tool()>"Bekor qilish"</button>
-                <span class="hint">{text}</span>
-            })}
-        </div>
     }
 }

@@ -9,28 +9,27 @@ use crate::{
 };
 
 #[component]
-pub fn FeaturePanel() -> impl IntoView {
+pub fn ObjectPanel() -> impl IntoView {
     let map: MapState = expect_context();
-    move || {
-        map.selection.get().map(|selection| {
-            let title = match selection.id {
-                Some(id) => format!("{} · {id}", selection.layer.title),
-                None => format!("{} · yangi obyekt", selection.layer.title),
-            };
+    move || match map.selection.get() {
+        None => view! {
+            <p class="empty">"Obyekt tanlanmagan. Ma'lumotini ko'rish uchun xaritada obyektni bosing."</p>
+        }
+        .into_any(),
+        Some(selection) => {
+            let number = selection.id.map_or_else(|| "yangi obyekt".to_owned(), |id| format!("№ {id}"));
             view! {
-                <aside class="panel">
-                    <header>
-                        <h2>{title}</h2>
-                        <button class="icon" aria-label="Yopish" on:click=move |_| map.close()>"✕"</button>
-                    </header>
+                <div class="object">
+                    <h2>{selection.layer.title.clone()} <small>{number}</small></h2>
                     {if selection.editing {
                         view! { <EditForm selection/> }.into_any()
                     } else {
                         view! { <Details selection/> }.into_any()
                     }}
-                </aside>
+                </div>
             }
-        })
+            .into_any()
+        }
     }
 }
 

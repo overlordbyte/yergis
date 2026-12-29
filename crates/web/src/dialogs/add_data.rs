@@ -1,63 +1,46 @@
-//! Yangi qatlam: fayldan, bazadagi jadvaldan, bo'sh jadval, guruh yoki tahlil natijasi.
+//! Ma'lumot qo'shish oynasi: fayl, bazadagi jadval, rastr, bo'sh qatlam yoki guruh.
 
 use leptos::{ev::SubmitEvent, prelude::*};
 use web_sys::HtmlInputElement;
-use yergis_core::{
-    AnalysisRequest, Field, FieldType, GeometryKind, Layer, NewLayer, Operation, RasterFile, SpatialTable,
-};
+use yergis_core::{Field, FieldType, GeometryKind, Layer, NewLayer, RasterFile, SpatialTable};
 
-use super::group_options;
+use super::{Window, section};
 use crate::{
     api,
+    icons::Icon,
+    shell::layout::{Layout, Source},
     state::App,
     ui::{SelectField, TextField, parse_id},
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Method {
-    Import,
-    Table,
-    Raster,
-    Empty,
-    Group,
-    Analysis,
-}
-
-const METHODS: [(Method, &str); 6] = [
-    (Method::Import, "Fayldan"),
-    (Method::Table, "Bazadagi jadval"),
-    (Method::Raster, "Rastr"),
-    (Method::Empty, "Bo'sh qatlam"),
-    (Method::Group, "Guruh"),
-    (Method::Analysis, "Tahlil"),
+const SOURCES: [(Source, Icon, &str); 5] = [
+    (Source::File, Icon::File, "Fayl"),
+    (Source::Table, Icon::Table, "PostGIS jadvali"),
+    (Source::Raster, Icon::Raster, "Rastr"),
+    (Source::Empty, Icon::Polygon, "Bo'sh qatlam"),
+    (Source::Group, Icon::Group, "Guruh"),
 ];
 
 #[component]
-pub fn CreatePanel() -> impl IntoView {
-    let method = RwSignal::new(Method::Import);
-    let tabs = METHODS.map(|(item, label)| {
-        view! {
-            <button type="button" aria-pressed=move || (method.get() == item).to_string()
-                on:click=move |_| method.set(item)>{label}</button>
-        }
-    });
+pub fn AddData(source: Source) -> impl IntoView {
+    let current = RwSignal::new(source);
+    let sections =
+        move || SOURCES.map(|(source, icon, label)| section(current, source, icon, label)).collect_view();
     view! {
-        <section class="card">
-            <h2>"Yangi qatlam qo'shish"</h2>
-            <div class="segments">{tabs.into_iter().collect_view()}</div>
-            {move || match method.get() {
-                Method::Import => view! { <ImportForm/> }.into_any(),
-                Method::Table => view! { <TableForm/> }.into_any(),
-                Method::Raster => view! { <RasterForm/> }.into_any(),
-                Method::Empty => view! { <EmptyForm/> }.into_any(),
-                Method::Group => view! { <GroupForm/> }.into_any(),
-                Method::Analysis => view! { <AnalysisForm/> }.into_any(),
+        <Window title="Ma'lumot qo'shish" sections>
+            {move || match current.get() {
+                Source::File => view! { <ImportForm/> }.into_any(),
+                Source::Table => view! { <TableForm/> }.into_any(),
+                Source::Raster => view! { <RasterForm/> }.into_any(),
+                Source::Empty => view! { <EmptyForm/> }.into_any(),
+                Source::Group => view! { <GroupForm/> }.into_any(),
             }}
-        </section>
+        </Window>
     }
 }
 
-async fn finish(app: App, created: Layer) -> api::Result<()> {
+async fn finish(app: App, layout: Layout, created: Layer) -> api::Result<()> {
+    layout.dialog.set(None);
     app.notify(&format!("«{}» qo'shildi", created.title));
     app.reload_layers().await
 }
@@ -65,7 +48,7 @@ async fn finish(app: App, created: Layer) -> api::Result<()> {
 #[component]
 fn ParentField(value: RwSignal<String>) -> impl IntoView {
     let app = App::get();
-    view! { <SelectField label="Guruh" value options=Signal::derive(move || group_options(app, None))/> }
+    view! { <SelectField label="Guruh" value options=Signal::derive(move || app.group_options(None))/> }
 }
 
 const EXTENSIONS: [&str; 4] = [".geojson", ".json", ".gpkg", ".zip"];
@@ -77,6 +60,7 @@ fn title_from(file_name: &str) -> &str {
 #[component]
 fn ImportForm() -> impl IntoView {
     let app = App::get();
+    let layout: Layout = expect_context();
     let title = RwSignal::new(String::new());
     let parent = RwSignal::new(String::new());
     let srid = RwSignal::new(String::new());
@@ -104,6 +88,7 @@ fn ImportForm() -> impl IntoView {
                 [layer] => app.notify(&format!("«{}» qo'shildi", layer.title)),
                 layers => app.notify(&format!("{} ta qatlam qo'shildi", layers.len())),
             }
+            layout.dialog.set(None);
             app.reload_layers().await
         });
     };
@@ -134,6 +119,7 @@ async fn load_tables(tables: RwSignal<Option<Vec<SpatialTable>>>) -> api::Result
 #[component]
 fn TableForm() -> impl IntoView {
     let app = App::get();
+    let layout: Layout = expect_context();
     let tables = RwSignal::new(None::<Vec<SpatialTable>>);
     let parent = RwSignal::new(String::new());
     app.run(load_tables(tables));
@@ -146,7 +132,7 @@ fn TableForm() -> impl IntoView {
                 table: table.table,
                 geom_column: table.geom_column,
             };
-            finish(app, api::post("/layers", &input).await?).await?;
+            finish(app, layout, api::post("/layers", &input).await?).await?;
             load_tables(tables).await
         });
     };
@@ -184,6 +170,7 @@ fn TableForm() -> impl IntoView {
 #[component]
 fn RasterForm() -> impl IntoView {
     let app = App::get();
+    let layout: Layout = expect_context();
     let files = RwSignal::new(None::<Vec<RasterFile>>);
     let parent = RwSignal::new(String::new());
     app.run(async move {
@@ -194,7 +181,7 @@ fn RasterForm() -> impl IntoView {
         app.run(async move {
             let title = file.rsplit_once('.').map_or(file.as_str(), |(stem, _)| stem).to_owned();
             let input = NewLayer::Raster { title, parent_id: parse_id(&parent.get_untracked()), file };
-            finish(app, api::post("/layers", &input).await?).await
+            finish(app, layout, api::post("/layers", &input).await?).await
         });
     };
     let row = move |file: RasterFile| {
@@ -228,6 +215,7 @@ fn RasterForm() -> impl IntoView {
 #[component]
 fn GroupForm() -> impl IntoView {
     let app = App::get();
+    let layout: Layout = expect_context();
     let title = RwSignal::new(String::new());
     let parent = RwSignal::new(String::new());
     let submit = move |event: SubmitEvent| {
@@ -239,7 +227,7 @@ fn GroupForm() -> impl IntoView {
             };
             let created = api::post("/layers", &input).await?;
             title.set(String::new());
-            finish(app, created).await
+            finish(app, layout, created).await
         });
     };
     view! {
@@ -256,6 +244,7 @@ type ColumnInput = (RwSignal<String>, RwSignal<String>);
 #[component]
 fn EmptyForm() -> impl IntoView {
     let app = App::get();
+    let layout: Layout = expect_context();
     let title = RwSignal::new(String::new());
     let parent = RwSignal::new(String::new());
     let geometry = RwSignal::new(GeometryKind::Polygon.as_str().to_owned());
@@ -295,7 +284,7 @@ fn EmptyForm() -> impl IntoView {
             let created = api::post("/layers", &input).await?;
             title.set(String::new());
             columns.set(vec![new_column()]);
-            finish(app, created).await
+            finish(app, layout, created).await
         });
     };
     view! {
@@ -318,80 +307,6 @@ fn EmptyForm() -> impl IntoView {
                 </button>
             </fieldset>
             <button type="submit" class="primary">"Qatlam yaratish"</button>
-        </form>
-    }
-}
-
-const OPERATIONS: [(&str, &str); 5] = [
-    ("buffer", "Bufer (atrofidagi hudud)"),
-    ("intersection", "Kesishma (boshqa qatlam bilan)"),
-    ("dissolve", "Birlashtirish (hamma poligonlar)"),
-    ("centroid", "Markaz nuqtalar"),
-    ("convex_hull", "Qavariq qobiq"),
-];
-
-#[component]
-fn AnalysisForm() -> impl IntoView {
-    let app = App::get();
-    let title = RwSignal::new(String::new());
-    let layer = RwSignal::new(String::new());
-    let other = RwSignal::new(String::new());
-    let meters = RwSignal::new("500".to_owned());
-    let operation = RwSignal::new(OPERATIONS[0].0.to_owned());
-    let busy = RwSignal::new(false);
-    let layers = Signal::derive(move || {
-        let mut options = vec![(String::new(), "Tanlang".to_owned())];
-        app.layers.with(|layers| {
-            let vectors = layers.iter().filter(|layer| layer.geometry.is_some());
-            options.extend(vectors.map(|layer| (layer.id.to_string(), layer.title.clone())));
-        });
-        options
-    });
-    let operations: Vec<_> =
-        OPERATIONS.iter().map(|(key, text)| ((*key).to_owned(), (*text).to_owned())).collect();
-
-    let request = move || -> api::Result<AnalysisRequest> {
-        let operation = match operation.get_untracked().as_str() {
-            "buffer" => Operation::Buffer {
-                meters: meters.get_untracked().parse().map_err(|_| "masofani son bilan kiriting")?,
-            },
-            "intersection" => Operation::Intersection {
-                with: parse_id(&other.get_untracked()).ok_or("ikkinchi qatlamni tanlang")?,
-            },
-            "dissolve" => Operation::Dissolve,
-            "centroid" => Operation::Centroid,
-            _ => Operation::ConvexHull,
-        };
-        let layer_id = parse_id(&layer.get_untracked()).ok_or("qatlamni tanlang")?;
-        Ok(AnalysisRequest { layer_id, title: title.get_untracked(), operation })
-    };
-    let submit = move |event: SubmitEvent| {
-        event.prevent_default();
-        app.run(async move {
-            let request = request()?;
-            busy.set(true);
-            let outcome = api::post("/analysis", &request).await;
-            busy.set(false);
-            finish(app, outcome?).await
-        });
-    };
-    view! {
-        <form on:submit=submit>
-            <p class="note">"Natija yangi qatlam bo'ladi, manba o'zgarmaydi."</p>
-            <div class="grid">
-                <SelectField label="Amal" value=operation options=Signal::stored(operations)/>
-                <SelectField label="Qatlam" value=layer options=layers/>
-                <Show when=move || operation.get() == "buffer">
-                    <TextField label="Masofa, metr" value=meters kind="number"/>
-                </Show>
-                <Show when=move || operation.get() == "intersection">
-                    <SelectField label="Ikkinchi qatlam" value=other options=layers/>
-                </Show>
-                <TextField label="Natija nomi" value=title/>
-            </div>
-            <button type="submit" class="primary" disabled=busy>
-                {move || if busy.get() { "Hisoblanmoqda…" } else { "Bajarish" }}
-            </button>
         </form>
     }
 }

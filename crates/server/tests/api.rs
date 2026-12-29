@@ -372,8 +372,18 @@ async fn groups_cannot_form_a_cycle(pool: PgPool) {
     let inner = group("Ichki", outer["id"].clone()).await;
     outer["parent_id"] = inner["id"].clone();
     let uri = format!("/api/layers/{}", outer["id"]);
-    let reply = server.call(&admin, Method::PATCH, &uri, Some(outer)).await;
+    let reply = server.call(&admin, Method::PATCH, &uri, Some(outer.clone())).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+
+    let cyclic = json!([{ "id": outer["id"], "parent_id": inner["id"], "sort_order": 1 }]);
+    let order =
+        async |body: Value| server.call(&admin, Method::PUT, "/api/layers/order", Some(body)).await.status;
+    assert_eq!(order(cyclic).await, StatusCode::BAD_REQUEST);
+    let flat = json!([
+        { "id": inner["id"], "parent_id": null, "sort_order": 1 }, { "id": outer["id"], "parent_id": null, "sort_order": 2 }
+    ]);
+    assert_eq!(order(flat).await, StatusCode::NO_CONTENT);
+    assert_eq!(server.get(&admin, "/api/layers").await.json()[0]["title"], "Ichki");
 }
 
 #[sqlx::test(migrations = false)]

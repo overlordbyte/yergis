@@ -4,7 +4,7 @@ use leptos::prelude::*;
 use yergis_core::SearchHit;
 
 use super::MapState;
-use crate::{api, bridge, state::App};
+use crate::{api, bridge, icons::Icon, state::App};
 
 const DELAY: Duration = Duration::from_millis(300);
 /// Topilgan koordinata atrofida ko'rsatiladigan hudud, gradus.
@@ -71,6 +71,7 @@ pub fn SearchBox() -> impl IntoView {
     };
     view! {
         <form class="search" role="search" on:submit=submit>
+            {Icon::Search.view()}
             <input type="search" placeholder="Qidirish: nom, raqam yoki koordinata" aria-label="Qidirish"
                 bind:value=text on:input=on_input/>
             {move || hits.get().map(|found| if found.is_empty() {

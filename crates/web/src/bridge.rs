@@ -25,14 +25,24 @@ extern "C" {
     pub fn resize();
     #[wasm_bindgen(js_name = setTilt)]
     pub fn set_tilt(enabled: bool);
+    #[wasm_bindgen(js_name = setBasemap)]
+    pub fn set_basemap(shown: bool);
+    #[wasm_bindgen(js_name = zoomBy)]
+    pub fn zoom_by(steps: f64);
+    /// Boshlang'ich ko'rinish.
+    pub fn home();
+    /// Oldingi (-1) yoki keyingi (1) ko'rinish.
+    pub fn travel(step: i32);
     #[wasm_bindgen(js_name = snapshot)]
     async fn snapshot_json() -> JsValue;
 }
 
 /// Xaritadan keladigan hodisalar.
 pub enum MapEvent {
-    /// Kursor ostidagi uzunlik, kenglik va masshtab.
-    Move([f64; 3]),
+    /// Kursor ostidagi uzunlik va kenglik.
+    Move([f64; 2]),
+    /// Markaz (uzunlik, kenglik) va masshtab.
+    View([f64; 3]),
     /// Bosilgan joydagi obyektlar (qatlam va obyekt raqami), eng tepadagisi birinchi.
     Click(Vec<(i64, i64)>),
     /// Yangi shakl chizib bo'lindi.
@@ -45,6 +55,7 @@ impl MapEvent {
     fn parse(kind: &str, payload: &str) -> Option<Self> {
         match kind {
             "move" => serde_json::from_str(payload).ok().map(Self::Move),
+            "view" => serde_json::from_str(payload).ok().map(Self::View),
             "click" => serde_json::from_str(payload).ok().map(Self::Click),
             "drawn" => Some(Self::Drawn),
             "change" => Some(Self::Change),

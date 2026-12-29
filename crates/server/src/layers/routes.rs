@@ -6,11 +6,13 @@ use axum::{
         rejection::{BytesRejection, JsonRejection, QueryRejection},
     },
     http::StatusCode,
-    routing::{get, patch, post},
+    routing::{get, patch, post, put},
 };
 use serde::Deserialize;
 use sqlx::PgConnection;
-use yergis_core::{Capability, Grant, Layer, LayerSchema, LayerSettings, NewLayer, RasterFile, SpatialTable};
+use yergis_core::{
+    Capability, Grant, Layer, LayerPosition, LayerSchema, LayerSettings, NewLayer, RasterFile, SpatialTable,
+};
 
 use super::{
     import,
@@ -30,6 +32,7 @@ pub fn routes(max_upload: usize) -> Router<AppState> {
     Router::new()
         .route("/layers", get(list).post(create))
         .route("/layers/import", post(import_file).layer(DefaultBodyLimit::max(max_upload)))
+        .route("/layers/order", put(reorder))
         .route("/layers/{id}", patch(update).delete(unpublish))
         .route("/layers/{id}/schema", get(schema))
         .route("/layers/{id}/values", get(values))
@@ -225,6 +228,32 @@ async fn update(
     audit::record(&mut *transaction, principal.username(), "layer.update", title).await?;
     transaction.commit().await?;
     Ok(Json(record::find(&state.pool, &principal, id).await?.into_layer(&principal)))
+}
+
+/// Daraxtda surish: bitta guruhdagi qatlamlarning yangi tartibi.
+async fn reorder(
+    State(state): State<AppState>,
+    principal: Principal,
+    body: Result<Json<Vec<LayerPosition>>, JsonRejection>,
+) -> Result<StatusCode> {
+    principal.require(Capability::ManageLayers)?;
+    let Json(positions) = body?;
+    let mut transaction = state.pool.begin().await?;
+    for LayerPosition { id, parent_id, sort_order } in positions {
+        if let Some(parent_id) = parent_id {
+            publish::ensure_group(&mut transaction, parent_id).await?;
+            ensure_acyclic(&mut transaction, id, parent_id).await?;
+        }
+        sqlx::query("UPDATE yergis.layers SET parent_id = $2, sort_order = $3 WHERE id = $1")
+            .bind(id)
+            .bind(parent_id)
+            .bind(sort_order)
+            .execute(&mut *transaction)
+            .await?;
+    }
+    audit::record(&mut *transaction, principal.username(), "layer.order", "").await?;
+    transaction.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Guruhni o'z avlodining ichiga ko'chirishga yo'l qo'ymaydi.
