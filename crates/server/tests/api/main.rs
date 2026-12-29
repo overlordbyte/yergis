@@ -510,8 +510,8 @@ async fn arcgis_clients_can_query(pool: PgPool) {
     }
 }
 
-const SHAPEFILE: &[u8] = include_bytes!("data/uchastkalar.zip");
-const GEOPACKAGE: &[u8] = include_bytes!("data/tuman.gpkg");
+const SHAPEFILE: &[u8] = include_bytes!("../data/uchastkalar.zip");
+const GEOPACKAGE: &[u8] = include_bytes!("../data/tuman.gpkg");
 
 #[sqlx::test(migrations = false)]
 async fn shapefiles_are_imported(pool: PgPool) {
