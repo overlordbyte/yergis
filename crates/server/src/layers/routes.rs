@@ -1,0 +1,263 @@
+use axum::{
+    Json, Router,
+    extract::{
+        Path, Query, State,
+        rejection::{JsonRejection, QueryRejection},
+    },
+    http::StatusCode,
+    routing::{get, patch, post},
+};
+use serde::Deserialize;
+use sqlx::PgConnection;
+use yergis_core::{Capability, Grant, Layer, LayerSchema, LayerSettings, NewLayer, SpatialTable};
+
+use super::{
+    import::{self, GeoJson},
+    publish::{self, Registration, TableRef},
+    record,
+};
+use crate::{
+    admin::audit,
+    auth::Principal,
+    error::{Error, Result},
+    state::AppState,
+};
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/layers", get(list).post(create))
+        .route("/layers/import", post(import_geojson))
+        .route("/layers/{id}", patch(update).delete(unpublish))
+        .route("/layers/{id}/schema", get(schema))
+        .route("/layers/{id}/grants", get(grants).put(set_grants))
+        .route("/tables", get(tables))
+}
+
+async fn list(State(state): State<AppState>, principal: Principal) -> Result<Json<Vec<Layer>>> {
+    let records = record::list(&state.pool, &principal).await?;
+    Ok(Json(records.into_iter().map(|record| record.into_layer(&principal)).collect()))
+}
+
+async fn tables(State(state): State<AppState>, principal: Principal) -> Result<Json<Vec<SpatialTable>>> {
+    principal.require(Capability::ManageLayers)?;
+    Ok(Json(publish::unpublished_tables(&state.pool).await?))
+}
+
+async fn create(
+    State(state): State<AppState>,
+    principal: Principal,
+    body: Result<Json<NewLayer>, JsonRejection>,
+) -> Result<(StatusCode, Json<Layer>)> {
+    principal.require(Capability::ManageLayers)?;
+    let Json(input) = body?;
+    match input {
+        NewLayer::Group { title, parent_id } => {
+            let mut transaction = state.pool.begin().await?;
+            let registration = Registration { title: &title, parent_id, editable: false, table: None };
+            let id = publish::register(&mut transaction, registration).await?;
+            audit::record(&mut *transaction, principal.username(), "group.create", &title).await?;
+            transaction.commit().await?;
+            created(&state, &principal, id).await
+        }
+        NewLayer::Empty { title, parent_id, geometry, fields } => {
+            let mut transaction = state.pool.begin().await?;
+            let table = publish::create_table(&mut transaction, &title, geometry, &fields).await?;
+            let registration =
+                Registration { title: &title, parent_id, editable: true, table: Some(table.reference()) };
+            let id = publish::register(&mut transaction, registration).await?;
+            audit::record(&mut *transaction, principal.username(), "layer.create", &title).await?;
+            transaction.commit().await?;
+            created(&state, &principal, id).await
+        }
+        NewLayer::Table { title, parent_id, schema, table, geom_column } => {
+            let found = publish::unpublished_tables(&state.pool)
+                .await?
+                .into_iter()
+                .find(|item| item.schema == schema && item.table == table && item.geom_column == geom_column)
+                .ok_or(Error::NotFound)?;
+            if let Some(problem) = found.problem {
+                return Err(Error::BadRequest(format!("jadvalni nashr qilib bo'lmaydi: {problem}")));
+            }
+            let id_column = publish::primary_key(&state.pool, &found).await?;
+            let reference = TableRef {
+                schema: &found.schema,
+                table: &found.table,
+                id_column: &id_column,
+                geom_column: &found.geom_column,
+                geometry_type: &found.geometry_type,
+                srid: found.srid,
+            };
+            let mut transaction = state.pool.begin().await?;
+            let registration =
+                Registration { title: &title, parent_id, editable: false, table: Some(reference) };
+            let id = publish::register(&mut transaction, registration).await?;
+            audit::record(&mut *transaction, principal.username(), "layer.publish", &title).await?;
+            transaction.commit().await?;
+            created(&state, &principal, id).await
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ImportQuery {
+    title: String,
+    parent_id: Option<i64>,
+}
+
+async fn import_geojson(
+    State(state): State<AppState>,
+    principal: Principal,
+    query: Result<Query<ImportQuery>, QueryRejection>,
+    body: Result<Json<GeoJson>, JsonRejection>,
+) -> Result<(StatusCode, Json<Layer>)> {
+    principal.require(Capability::ManageLayers)?;
+    let Query(ImportQuery { title, parent_id }) = query?;
+    let Json(data) = body?;
+    let mut transaction = state.pool.begin().await?;
+    let table = import::import(&mut transaction, &title, data).await?;
+    let registration =
+        Registration { title: &title, parent_id, editable: true, table: Some(table.reference()) };
+    let id = publish::register(&mut transaction, registration).await?;
+    audit::record(&mut *transaction, principal.username(), "layer.import", &title).await?;
+    transaction.commit().await?;
+    created(&state, &principal, id).await
+}
+
+async fn created(state: &AppState, principal: &Principal, id: i64) -> Result<(StatusCode, Json<Layer>)> {
+    let record = record::find(&state.pool, principal, id).await?;
+    Ok((StatusCode::CREATED, Json(record.into_layer(principal))))
+}
+
+async fn update(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<i64>,
+    body: Result<Json<LayerSettings>, JsonRejection>,
+) -> Result<Json<Layer>> {
+    principal.require(Capability::ManageLayers)?;
+    let Json(settings) = body?;
+    let title = settings.title.trim();
+    if title.is_empty() {
+        return Err(Error::bad_request("qatlam nomini kiriting"));
+    }
+    if !settings.style.is_valid() {
+        return Err(Error::bad_request("qatlam ko'rinishi noto'g'ri"));
+    }
+    if !(0..=24).contains(&settings.min_zoom) || !(settings.min_zoom..=24).contains(&settings.max_zoom) {
+        return Err(Error::bad_request("masshtab oralig'i 0–24 ichida bo'lsin"));
+    }
+
+    let mut transaction = state.pool.begin().await?;
+    if let Some(parent_id) = settings.parent_id {
+        publish::ensure_group(&mut transaction, parent_id).await?;
+        ensure_acyclic(&mut transaction, id, parent_id).await?;
+    }
+    sqlx::query(
+        "UPDATE yergis.layers SET title = $2, description = $3, parent_id = $4, sort_order = $5,
+            visibility = $6, editable = $7 AND table_name IS NOT NULL, style = $8,
+            min_zoom = $9, max_zoom = $10
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(title)
+    .bind(&settings.description)
+    .bind(settings.parent_id)
+    .bind(settings.sort_order)
+    .bind(settings.visibility.as_str())
+    .bind(settings.editable)
+    .bind(sqlx::types::Json(&settings.style))
+    .bind(settings.min_zoom)
+    .bind(settings.max_zoom)
+    .execute(&mut *transaction)
+    .await?;
+    audit::record(&mut *transaction, principal.username(), "layer.update", title).await?;
+    transaction.commit().await?;
+    Ok(Json(record::find(&state.pool, &principal, id).await?.into_layer(&principal)))
+}
+
+/// Guruhni o'z avlodining ichiga ko'chirishga yo'l qo'ymaydi.
+async fn ensure_acyclic(connection: &mut PgConnection, id: i64, parent_id: i64) -> Result<()> {
+    let cyclic: bool = sqlx::query_scalar(
+        "WITH RECURSIVE ancestors AS (
+            SELECT id, parent_id FROM yergis.layers WHERE id = $1
+            UNION SELECT l.id, l.parent_id FROM yergis.layers l JOIN ancestors a ON l.id = a.parent_id)
+         SELECT EXISTS (SELECT 1 FROM ancestors WHERE id = $2)",
+    )
+    .bind(parent_id)
+    .bind(id)
+    .fetch_one(connection)
+    .await?;
+    if cyclic { Err(Error::bad_request("guruhni o'z ichiga joylab bo'lmaydi")) } else { Ok(()) }
+}
+
+/// Faqat nashrdan oladi: ma'lumot jadvali bazada qoladi.
+async fn unpublish(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<i64>,
+) -> Result<StatusCode> {
+    principal.require(Capability::ManageLayers)?;
+    let mut transaction = state.pool.begin().await?;
+    let title: String = sqlx::query_scalar("DELETE FROM yergis.layers WHERE id = $1 RETURNING title")
+        .bind(id)
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or(Error::NotFound)?;
+    audit::record(&mut *transaction, principal.username(), "layer.unpublish", &title).await?;
+    transaction.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn schema(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<i64>,
+) -> Result<Json<LayerSchema>> {
+    let source = record::find(&state.pool, &principal, id).await?.source(&state.pool).await?;
+    Ok(Json(crate::features::store::describe(&state.pool, source).await?))
+}
+
+async fn grants(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<i64>,
+) -> Result<Json<Vec<Grant>>> {
+    principal.require(Capability::ManageLayers)?;
+    let rows: Vec<(i64, bool)> = sqlx::query_as(
+        "SELECT role_id, can_edit FROM yergis.layer_grants WHERE layer_id = $1 ORDER BY role_id",
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(rows.into_iter().map(|(role_id, can_edit)| Grant { role_id, can_edit }).collect()))
+}
+
+async fn set_grants(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<i64>,
+    body: Result<Json<Vec<Grant>>, JsonRejection>,
+) -> Result<StatusCode> {
+    principal.require(Capability::ManageLayers)?;
+    let Json(grants) = body?;
+    let title = record::find(&state.pool, &principal, id).await?.title;
+    let (roles, edits): (Vec<i64>, Vec<bool>) =
+        grants.into_iter().map(|grant| (grant.role_id, grant.can_edit)).unzip();
+    let mut transaction = state.pool.begin().await?;
+    sqlx::query("DELETE FROM yergis.layer_grants WHERE layer_id = $1")
+        .bind(id)
+        .execute(&mut *transaction)
+        .await?;
+    sqlx::query(
+        "INSERT INTO yergis.layer_grants (layer_id, role_id, can_edit)
+         SELECT $1, role_id, can_edit FROM unnest($2::bigint[], $3::boolean[]) AS g (role_id, can_edit)",
+    )
+    .bind(id)
+    .bind(roles)
+    .bind(edits)
+    .execute(&mut *transaction)
+    .await?;
+    audit::record(&mut *transaction, principal.username(), "layer.grants", &title).await?;
+    transaction.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}

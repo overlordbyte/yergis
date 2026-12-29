@@ -1,0 +1,25 @@
+services:
+  db:
+    build: { context: docker, dockerfile: db.Dockerfile }
+    environment:
+      POSTGRES_USER: yergis
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?.env faylida POSTGRES_PASSWORD ni belgilang}
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: ["db:/var/lib/postgresql"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "yergis"]
+      interval: 5s
+      retries: 12
+
+  yergis:
+    build: .
+    environment:
+      DATABASE_URL: postgres://yergis:${POSTGRES_PASSWORD}@db/yergis
+      YERGIS_ADMIN_PASSWORD: ${YERGIS_ADMIN_PASSWORD:-}
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+
+volumes:
+  db:

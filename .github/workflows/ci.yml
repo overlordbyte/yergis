@@ -1,0 +1,24 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+
+permissions: { contents: read }
+
+env:
+  DATABASE_URL: postgres://yergis:ci@127.0.0.1/yergis
+  POSTGRES_PASSWORD: ci
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --exclude yergis-web --all-targets -- -D warnings
+      - run: cargo clippy --locked -p yergis-web --target wasm32-unknown-unknown -- -D warnings
+      - run: docker compose up --build --wait db
+      - run: cargo test --locked
+      - run: cargo xtask web

@@ -1,0 +1,99 @@
+# YerGIS
+
+PostGIS uchun ochiq kodli GIS server. Vector tile, tahrirlash API'si, rollar, boshqaruv paneli va xarita
+bitta Rust binarida.
+
+> 0.1 – dastlabki versiya. Production'dan oldin o'z ma'lumotingiz va yuklamangizda sinab ko'ring.
+
+![Xarita, atributlar jadvali va obyekt paneli](docs/xarita.png)
+
+## Imkoniyatlar
+
+- **Xarita:** qatlamlar daraxti, nuqta, chiziq va poligon chizish, shaklni nuqtalaridan surish, atributlar jadvali va filtr
+- **Qatlamlar:** PostGIS jadvalini nashr qilish, GeoJSON import, bo'sh qatlam yaratish, guruhlar, rang va masshtab
+- **Ruxsatlar:** tayyor va o'zingiz yaratadigan rollar, har bir qatlam uchun ko'rish yoki tahrirlash huquqi, amallar jurnali
+- **Tahlil:** bufer, kesishma, birlashtirish, markaz nuqtalar, qavariq qobiq
+- **Moslik:** ArcGIS REST `FeatureServer` (o'qish), OGC API – Features, XYZ vector tile
+
+Hozircha yo'q: rastr, 3D sahna, marshrut, WMS/WFS, ArcGIS orqali tahrirlash, bir nechta serverdan iborat klaster.
+
+## Ishga tushirish
+
+```sh
+cp .env.example .env      # ikkala parolni to'ldiring
+docker compose up --build
+```
+
+<http://localhost:8080> ni oching va `admin` nomi bilan kiring.
+
+### Docker'siz
+
+Rust 1.88+, PostgreSQL 18 va PostGIS 3 kerak (`docker compose up -d db` ham bazani beradi). Ilk ishga tushishda
+baza foydalanuvchisi `CREATE EXTENSION postgis` huquqiga ega bo'lishi yoki kengaytma oldindan o'rnatilgan bo'lishi kerak.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo xtask build
+DATABASE_URL=postgres://foydalanuvchi:parol@localhost/yergis ./target/release/yergis serve
+```
+
+`YERGIS_ADMIN_PASSWORD` berilmasa, `admin` paroli tasodifiy yaratilib, logga bir marta yoziladi. Parolni almashtirish:
+`yergis reset-password admin`.
+
+## Sozlamalar
+
+| O'zgaruvchi | Standart qiymat | Vazifasi |
+|---|---|---|
+| `DATABASE_URL` | – | PostgreSQL manzili |
+| `YERGIS_LISTEN` | `127.0.0.1:8080` | Tinglanadigan manzil |
+| `YERGIS_SECURE_COOKIE` | `false` | HTTPS ortida `true` qiling |
+| `YERGIS_TILE_CACHE_MB` | `256` | Tile kesh hajmi |
+| `YERGIS_TILE_CACHE_TTL` | `60` | Baza chetdan o'zgarsa, kesh yangilanadigan muddat, soniya |
+| `YERGIS_BASEMAP_URL` | OpenStreetMap | Raster asos xarita (`{z}/{x}/{y}`); bo'sh qiymat o'chiradi |
+| `YERGIS_MAX_CONNECTIONS` | `20` | Baza ulanishlari soni |
+
+OpenStreetMap'ning ochiq tile serveri katta yuklama uchun emas. Production'da o'z asos xaritangizni ulang.
+
+## Boshqa dasturlardan ulanish
+
+| Dastur | Manzil |
+|---|---|
+| QGIS, GDAL (OGC API – Features) | `http://server/ogc` |
+| QGIS, ArcGIS (FeatureServer) | `http://server/arcgis/rest/services/<qatlam>/FeatureServer` |
+| Vector tile | `http://server/tiles/<qatlam>/{z}/{x}/{y}.pbf` |
+
+Ochiq bo'lmagan qatlamlar uchun `Authorization: Bearer <token>` sarlavhasi kerak; tokenni `POST /api/auth/login` qaytaradi.
+
+## Filtr
+
+`aholi > 100000 AND nomi LIKE 'A%'` ko'rinishida: `=`, `<>`, `<`, `<=`, `>`, `>=`, `LIKE`, `IN`, `IS NULL`, `AND`, `OR`,
+`NOT` va qavslar. `LIKE` katta-kichik harfni farqlamaydi.
+
+## Kod tuzilishi
+
+| Papka | Vazifasi |
+|---|---|
+| `crates/core` | Server va interfeys uchun umumiy tiplar |
+| `crates/server` | axum + sqlx: API, tile, ruxsatlar, tahlil |
+| `crates/web` | Leptos (WebAssembly) interfeysi; xarita uchun MapLibre GL va Terra Draw |
+| `xtask` | Yig'ish buyruqlari |
+
+Qatlamga kirish qoidasi bitta joyda: `crates/server/src/auth/policy.rs`. Foydalanuvchi matni SQL'ga faqat parametr
+bo'lib o'tadi, ustun va jadval nomlari `sql.rs` da ekranlanadi.
+
+```sh
+docker compose up -d --build db
+DATABASE_URL=postgres://yergis:$POSTGRES_PASSWORD@localhost/yergis cargo test
+```
+
+## Yangi versiya chiqarish
+
+1. GitHub'da `DOCKERHUB_USERNAME` va `DOCKERHUB_TOKEN` sirlarini bir marta qo'shing (Settings → Secrets → Actions).
+2. `Cargo.toml` dagi `version` ni oshiring va commit qiling.
+3. `git tag v0.1.0 && git push origin v0.1.0`
+
+GitHub Actions image'ni Docker Hub'ga `0.1.0`, `0.1` va `latest` nomlari bilan chiqaradi (linux/amd64).
+
+## Litsenziya
+
+Apache-2.0. `crates/web/static/vendor` ichidagi MapLibre GL (BSD-3-Clause) va Terra Draw (MIT) o'z litsenziyasida.
